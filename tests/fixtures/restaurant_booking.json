@@ -1,0 +1,34 @@
+{
+  "id": "sess-restaurant",
+  "input": "Book me a table for two tonight in Berlin",
+  "trajectories": [
+    {
+      "id": "traj-book",
+      "goal": "Book a restaurant table",
+      "steps": [
+        {
+          "kind": "tool_call",
+          "id": "step-search",
+          "tool": "search_restaurants",
+          "args": { "city": "Berlin", "party_size": 2 },
+          "output": { "results": ["Osteria", "Katz Orange"] },
+          "error": null
+        },
+        {
+          "kind": "message",
+          "id": "step-plan",
+          "role": "assistant",
+          "content": "I found a couple of options — trying to book Osteria."
+        },
+        {
+          "kind": "tool_call",
+          "id": "step-book",
+          "tool": "book_table",
+          "args": { "restaurant": "Osteria", "party_size": 2, "time": "20:00" },
+          "output": null,
+          "error": "no availability at requested time"
+        }
+      ]
+    }
+  ]
+}
