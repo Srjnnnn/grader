@@ -72,6 +72,21 @@ Step = Annotated[
 ]
 
 
+class ParamSpec(_Base):
+    """One declared parameter of a tool — a lightweight contract, not full JSON Schema."""
+
+    name: str
+    type: Literal["string", "number", "boolean", "object", "array"] | None = None
+    required: bool = True
+
+
+class ToolSpec(_Base):
+    """A tool the session declared as available, with its parameter specs."""
+
+    name: str
+    params: list[ParamSpec] = Field(default_factory=list)
+
+
 class Trajectory(_Base):
     """The ordered path of steps taken to pursue one goal."""
 
@@ -86,6 +101,7 @@ class Session(_Base):
 
     id: str | None = None
     input: str | None = None
+    tools: list[ToolSpec] = Field(default_factory=list)
     trajectories: list[Trajectory] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 

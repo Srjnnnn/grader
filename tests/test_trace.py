@@ -7,9 +7,11 @@ from pydantic import ValidationError
 
 from grader.trace import (
     MessageStep,
+    ParamSpec,
     ReasoningStep,
     Session,
     ToolCallStep,
+    ToolSpec,
     load_session,
     parse_session,
 )
@@ -109,3 +111,37 @@ def test_empty_session_is_valid() -> None:
     session = parse_session({})
     assert session.id == "session"
     assert session.trajectories == []
+
+
+def test_session_can_declare_tools() -> None:
+    session = parse_session(
+        {
+            "tools": [
+                {
+                    "name": "get_weather",
+                    "params": [
+                        {"name": "city", "type": "string", "required": True},
+                        {"name": "units", "type": "string", "required": False},
+                    ],
+                }
+            ],
+            "trajectories": [],
+        }
+    )
+    assert len(session.tools) == 1
+    tool = session.tools[0]
+    assert isinstance(tool, ToolSpec)
+    assert tool.name == "get_weather"
+    assert all(isinstance(p, ParamSpec) for p in tool.params)
+    assert [p.name for p in tool.params] == ["city", "units"]
+    assert tool.params[0].type == "string"
+    assert tool.params[0].required is True
+    assert tool.params[1].required is False
+
+
+def test_tools_default_to_empty_and_param_required_defaults_true() -> None:
+    session = parse_session({"tools": [{"name": "t", "params": [{"name": "x"}]}]})
+    assert parse_session({}).tools == []
+    param = session.tools[0].params[0]
+    assert param.required is True
+    assert param.type is None

@@ -1,0 +1,69 @@
+{
+  "id": "sess-tools",
+  "input": "exercise the tool-declaration scorers",
+  "tools": [
+    {
+      "name": "get_weather",
+      "params": [
+        { "name": "city", "type": "string", "required": true },
+        { "name": "units", "type": "string", "required": false }
+      ]
+    },
+    {
+      "name": "book_table",
+      "params": [
+        { "name": "restaurant", "type": "string", "required": true },
+        { "name": "party_size", "type": "number", "required": true }
+      ]
+    }
+  ],
+  "trajectories": [
+    {
+      "id": "traj-tools",
+      "steps": [
+        {
+          "kind": "tool_call",
+          "id": "valid",
+          "tool": "get_weather",
+          "args": { "city": "Paris" },
+          "output": { "temp_c": 17 }
+        },
+        {
+          "kind": "tool_call",
+          "id": "missing_required",
+          "tool": "get_weather",
+          "args": { "units": "metric" },
+          "output": {}
+        },
+        {
+          "kind": "tool_call",
+          "id": "undeclared_param",
+          "tool": "get_weather",
+          "args": { "city": "Paris", "lang": "fr" },
+          "output": {}
+        },
+        {
+          "kind": "tool_call",
+          "id": "type_mismatch",
+          "tool": "book_table",
+          "args": { "restaurant": "Osteria", "party_size": "two" },
+          "output": {}
+        },
+        {
+          "kind": "tool_call",
+          "id": "bool_not_number",
+          "tool": "book_table",
+          "args": { "restaurant": "Katz", "party_size": true },
+          "output": {}
+        },
+        {
+          "kind": "tool_call",
+          "id": "unknown_tool",
+          "tool": "teleport",
+          "args": { "to": "moon" },
+          "output": {}
+        }
+      ]
+    }
+  ]
+}

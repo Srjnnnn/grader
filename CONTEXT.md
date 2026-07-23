@@ -24,6 +24,17 @@ _Avoid_: event, action, turn
 Any single addressable node in the trace tree — a session, trajectory, or step. The thing
 a scorer is invoked over.
 
+**ToolSpec**:
+A tool the session declared as available, carried in the trace itself — its name and the
+specs of its parameters. Declaring tools is what makes tool-name and arg checks
+reference-free (the trace is self-describing).
+_Avoid_: tool schema, function definition
+
+**ParamSpec**:
+One declared parameter of a tool — its name, an optional JSON `type`, and whether it is
+`required`. A lightweight contract, deliberately not full JSON Schema.
+_Avoid_: field, property, argument schema
+
 ## Evaluation
 
 **Scorer**:
@@ -60,6 +71,20 @@ The harness's note that a scorer raised on a unit — scorer name, unit id, and 
 Distinct from a Score, because a crash is not a verdict. Suppressed by `strict` mode, which
 re-raises instead.
 _Avoid_: failure, exception score
+
+**Positive polarity**:
+The convention that a boolean Score's `value=True` means the check *passed* (the good
+outcome). Every built-in scorer is named for its healthy state — `no_tool_errors`,
+`no_duplicate_calls`, `known_tool`, `arg_validity`.
+
+**Redundant call**:
+A `tool_call` that repeats an identical `(tool, args)` call that already **succeeded**
+earlier in the same trajectory — the answer was already obtained. Distinct from a Retry.
+_Avoid_: duplicate (ambiguous with retry)
+
+**Retry**:
+A `tool_call` that repeats an earlier identical call that **errored**. Legitimate, not a
+Redundant call — the earlier attempt produced no answer.
 
 **Run**:
 One pass of a chosen set of scorers over one parsed trace, producing a stateless report.
