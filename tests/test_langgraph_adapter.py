@@ -1,30 +1,30 @@
-"""Tests for the example LangGraph -> canonical-schema adapter."""
+"""Tests for the LangGraph import adapter and ``grader run --from langgraph``."""
 
 import json
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent / "examples"))
-
-from langgraph_adapter import to_session, tools_from_openai  # noqa: E402
-
+from grader.adapters.langgraph import to_session, to_trace, tools_from_openai
+from grader.cli import main
 from grader.scorers import BUILTINS
 from grader.scoring import run
 from grader.trace import ToolCallStep, parse_session
 
 EXAMPLES = Path(__file__).parent.parent / "examples"
+FIXTURES = Path(__file__).parent / "fixtures"
+CAPTURE = EXAMPLES / "sample_langgraph_run.json"
 
 
 def _capture() -> dict:
-    return json.loads((EXAMPLES / "sample_langgraph_run.json").read_text())
+    return json.loads(CAPTURE.read_text())
+
+
+# --- the adapter mapping ---
 
 
 def test_messages_map_to_steps_and_results_attach_to_calls() -> None:
-    capture = _capture()
-    session = parse_session(to_session(capture["messages"]))
+    session = parse_session(to_session(_capture()["messages"]))
     steps = session.trajectories[0].steps
 
-    # first user message, then the tool calls with their results attached
     assert steps[0].kind == "message" and steps[0].role == "user"
     call_1 = next(s for s in steps if isinstance(s, ToolCallStep) and s.id == "call_1")
     assert call_1.tool == "get_weather"
@@ -49,20 +49,46 @@ def test_tools_from_openai_produces_paramspecs() -> None:
     ]
 
 
-def test_converted_trace_scores_end_to_end() -> None:
-    capture = _capture()
-    session = parse_session(
-        to_session(capture["messages"], tools=tools_from_openai(capture["tools"]))
-    )
-    records = run(session, BUILTINS)
-    by_name = {}
-    for r in records:
+def test_to_trace_scores_end_to_end() -> None:
+    session = parse_session(to_trace(_capture()))
+    by_name: dict[str, list] = {}
+    for r in run(session, BUILTINS):
         by_name.setdefault(r.score.name, []).append(r.score.value)
 
     # 5 tool calls: call_2 is a redundant repeat, call_3 errored, call_5 is undeclared.
     assert by_name["no_tool_errors"].count(False) == 1  # call_3
     assert by_name["no_duplicate_calls"].count(False) == 1  # call_2
     assert by_name["known_tool"].count(False) == 1  # call_5 (search_web)
-    # arg_validity abstains on the undeclared tool, so it only judges the 4 get_weather calls
+    # arg_validity abstains on the undeclared tool, judging only the 4 get_weather calls
     assert len(by_name["arg_validity"]) == 4
     assert all(by_name["arg_validity"])
+
+
+# --- the `grader run --from langgraph` subcommand ---
+
+
+def test_run_from_langgraph_prints_summary(capsys) -> None:
+    code = main(["run", str(CAPTURE), "--from", "langgraph"])
+    out = capsys.readouterr().out
+    assert code == 1  # the sample has failing verdicts
+    assert "no_tool_errors: 4/5" in out
+
+
+def test_run_from_langgraph_emits_json(capsys) -> None:
+    code = main(["run", str(CAPTURE), "--from", "langgraph", "--json"])
+    data = json.loads(capsys.readouterr().out)
+    assert data["scorers"] == [
+        "no_tool_errors",
+        "no_duplicate_calls",
+        "arg_validity",
+        "known_tool",
+    ]
+    assert code == 1
+
+
+def test_from_langgraph_on_a_non_capture_exits_two(capsys) -> None:
+    # a canonical trace has no "messages" key -> conversion fails -> exit 2
+    code = main(
+        ["run", str(FIXTURES / "restaurant_booking.json"), "--from", "langgraph"]
+    )
+    assert code == 2

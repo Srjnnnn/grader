@@ -86,6 +86,12 @@ _Avoid_: duplicate (ambiguous with retry)
 A `tool_call` that repeats an earlier identical call that **errored**. Legitimate, not a
 Redundant call — the earlier attempt produced no answer.
 
+**Adapter**:
+A front-end that converts one product's run format (e.g. a LangGraph `messages` list) into
+a canonical trace, surfaced via `grader run --from <format>`. Adapters are bounded — the
+scoring engine, schema, and scorers never know an adapter ran.
+_Avoid_: importer, connector, parser
+
 **Run**:
 One pass of a chosen set of scorers over one parsed trace, producing a stateless report.
 Nothing persists between runs.

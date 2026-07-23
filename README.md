@@ -60,6 +60,16 @@ grader run trace.json -o report.json      # write JSON to a file (summary still 
 grader run trace.json --scorer no_tool_errors --scorer arg_validity
 ```
 
+Score a **real agent run** directly by converting it on the way in with `--from`:
+
+```bash
+grader run capture.json --from langgraph  # a captured LangGraph run → scored
+```
+
+`--from canonical` (the default) expects a trace already in the schema; other values run an
+import adapter (`grader.adapters`) first. See [`examples/`](examples/) for capturing a
+LangGraph run end to end.
+
 ### Exit codes
 
 The exit code is layered so CI can tell "the agent misbehaved" apart from "grader
@@ -258,6 +268,7 @@ src/grader/
   scorers.py   # the built-in scorer set (+ BUILTINS)
   report.py    # Report, Aggregate union, build_report, format_summary
   cli.py       # the `grader` command
+  adapters/    # import adapters (e.g. langgraph) behind `grader run --from`
 tests/
   fixtures/    # example traces used across the suite
 docs/adr/      # architecture decision records
@@ -283,7 +294,8 @@ trace, the aggregation model, and the layered exit codes).
 - Reference-based scoring + a datasets / ground-truth subsystem
 - Trajectory- and session-level scorer sets (path efficiency, end-to-end outcomes)
 - Run persistence + cross-run / regression comparison
-- Import adapters (OpenTelemetry, LangSmith, …) → the canonical schema
+- More import adapters (OpenTelemetry, OpenAI, …) → the canonical schema (LangGraph ships
+  today via `grader run --from langgraph`; see `grader.adapters`)
 - Live production monitoring + dashboard
 
 ## Planning

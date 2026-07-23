@@ -1,5 +1,8 @@
 {
   "_comment": "A trimmed but realistic capture of result['messages'] + tool schemas from a create_react_agent run. Real LangChain dumps carry more fields (id, additional_kwargs, response_metadata, usage) — the adapter ignores anything it doesn't need.",
+  "session_id": "langgraph-weather",
+  "input": "What's the weather in Paris and Berlin?",
+  "goal": "Report the weather for two cities",
   "tools": [
     {
       "type": "function",
