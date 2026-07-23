@@ -1,0 +1,171 @@
+"""The per-run report — grader's stateless output.
+
+:func:`build_report` turns a flat list of records (from :func:`grader.scoring.run`) into a
+:class:`Report`: the per-unit ScoreRecords plus aggregates rolled up per scorer at two
+scopes — each trajectory, and the whole session. See ``docs/adr/0004`` for the model.
+
+Aggregates are shaped by score kind (a discriminated union on ``kind``): booleans summarize
+to a pass rate, numerics to mean/min/max, categoricals to value counts.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from typing import Annotated, Literal, Union
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from grader.scoring import ErrorRecord, Score, ScoreRecord
+from grader.trace import Session
+
+
+class _Base(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class BooleanAggregate(_Base):
+    kind: Literal["boolean"] = "boolean"
+    passed: int
+    total: int
+    pass_rate: float
+
+
+class NumericAggregate(_Base):
+    kind: Literal["numeric"] = "numeric"
+    count: int
+    mean: float
+    min: float
+    max: float
+
+
+class CategoricalAggregate(_Base):
+    kind: Literal["categorical"] = "categorical"
+    counts: dict[str, int]
+
+
+Aggregate = Annotated[
+    Union[BooleanAggregate, NumericAggregate, CategoricalAggregate],
+    Field(discriminator="kind"),
+]
+
+
+class Aggregates(_Base):
+    """Per-scorer roll-ups at each scope."""
+
+    session: dict[str, Aggregate] = Field(default_factory=dict)
+    trajectories: dict[str, dict[str, Aggregate]] = Field(default_factory=dict)
+
+
+class Report(_Base):
+    """The stateless output of one run."""
+
+    session_id: str
+    scorers: list[str]
+    scores: list[ScoreRecord]
+    aggregates: Aggregates
+    errors: list[ErrorRecord]
+
+
+def _aggregate(scores: list[Score]) -> Aggregate:
+    """Roll up a group of same-named Scores into a kind-appropriate Aggregate."""
+    kind = scores[0].kind
+    if kind == "boolean":
+        total = len(scores)
+        passed = sum(1 for s in scores if s.value is True)
+        return BooleanAggregate(passed=passed, total=total, pass_rate=passed / total)
+    if kind == "numeric":
+        values = [float(s.value) for s in scores]
+        return NumericAggregate(
+            count=len(values),
+            mean=sum(values) / len(values),
+            min=min(values),
+            max=max(values),
+        )
+    return CategoricalAggregate(counts=dict(Counter(str(s.value) for s in scores)))
+
+
+def _group_by_name(records: list[ScoreRecord]) -> dict[str, list[Score]]:
+    """Group score records by their verdict name, preserving first-seen order."""
+    groups: dict[str, list[Score]] = {}
+    for record in records:
+        groups.setdefault(record.score.name, []).append(record.score)
+    return groups
+
+
+def _aggregate_group(records: list[ScoreRecord]) -> dict[str, Aggregate]:
+    return {name: _aggregate(scores) for name, scores in _group_by_name(records).items()}
+
+
+def _format_aggregate(name: str, agg: Aggregate) -> str:
+    """One readable line for a single aggregate."""
+    if isinstance(agg, BooleanAggregate):
+        pct = round(agg.pass_rate * 100)
+        return f"  {name}: {agg.passed}/{agg.total} passed ({pct}%)"
+    if isinstance(agg, NumericAggregate):
+        return (
+            f"  {name}: mean {agg.mean:.2f} "
+            f"(min {agg.min:.2f}, max {agg.max:.2f}, n={agg.count})"
+        )
+    counts = ", ".join(f"{value}={n}" for value, n in agg.counts.items())
+    return f"  {name}: {counts}"
+
+
+def _format_scope(title: str, aggs: dict[str, Aggregate]) -> list[str]:
+    if not aggs:
+        return [f"{title}: (no verdicts)"]
+    return [f"{title}:", *[_format_aggregate(n, a) for n, a in aggs.items()]]
+
+
+def format_summary(report: Report) -> str:
+    """Render a report as a readable, deterministic plain-text summary."""
+    lines = [
+        f"Session {report.session_id} — "
+        f"{len(report.scorers)} scorer(s), "
+        f"{len(report.scores)} score(s), "
+        f"{len(report.errors)} error(s)",
+        "",
+        *_format_scope("Session aggregates", report.aggregates.session),
+    ]
+    for traj_id, aggs in report.aggregates.trajectories.items():
+        lines += ["", *_format_scope(f"Trajectory {traj_id}", aggs)]
+    if report.errors:
+        lines += ["", "Errors:"]
+        lines += [
+            f"  {e.scorer_name} @ {e.unit_id}: {e.error}" for e in report.errors
+        ]
+    return "\n".join(lines)
+
+
+def _trajectory_of(session: Session) -> dict[str, str]:
+    """Map each unit id that belongs to a trajectory → that trajectory's id."""
+    owner: dict[str, str] = {}
+    for traj in session.trajectories:
+        owner[traj.id] = traj.id
+        for step in traj.steps:
+            owner[step.id] = traj.id
+    return owner
+
+
+def build_report(session: Session, records, scorers) -> Report:
+    """Assemble a :class:`Report` from a session, its run records, and the scorers run."""
+    scores = [r for r in records if isinstance(r, ScoreRecord)]
+    errors = [r for r in records if isinstance(r, ErrorRecord)]
+
+    owner = _trajectory_of(session)
+    per_traj: dict[str, list[ScoreRecord]] = {t.id: [] for t in session.trajectories}
+    for record in scores:
+        traj_id = owner.get(record.unit_id)
+        if traj_id is not None:
+            per_traj[traj_id].append(record)
+
+    aggregates = Aggregates(
+        session=_aggregate_group(scores),
+        trajectories={tid: _aggregate_group(recs) for tid, recs in per_traj.items()},
+    )
+    return Report(
+        session_id=session.id,
+        scorers=[s.scorer_name for s in scorers],
+        scores=scores,
+        aggregates=aggregates,
+        errors=errors,
+    )
