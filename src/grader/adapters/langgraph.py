@@ -1,13 +1,9 @@
-"""Convert a LangChain / LangGraph run into grader's canonical trace schema.
-
-This is **example** code, not part of the `grader` library — import adapters are out of the
-first cut's scope (see the roadmap). It shows how to bridge one popular product into the
-canonical schema so you can score a real agent run.
+"""LangChain / LangGraph → canonical trace adapter.
 
 The natural integration point for LangGraph is the ``messages`` list your agent carries in
 state — exactly what ``create_react_agent(model, tools).invoke(...)`` returns in
-``result["messages"]``. This module maps that list (in its serialized dict form, so it needs
-no LangChain install) into a canonical trace ``dict`` that ``grader`` can load.
+``result["messages"]``. This maps that list (in its serialized dict form, so it needs no
+LangChain install) into a canonical trace ``dict`` grader can score.
 
 Message mapping
 ---------------
@@ -20,9 +16,9 @@ Message mapping
 
 Tool declarations
 -----------------
-Pass your tools' JSON schemas (OpenAI-function form) to :func:`tools_from_openai` to populate
-the trace's ``tools`` block — that's what enables the ``arg_validity`` and ``known_tool``
-scorers. From live LangChain tool objects::
+Pass your tools' JSON schemas (OpenAI-function form) so the trace's ``tools`` block is
+populated — that's what enables the ``arg_validity`` and ``known_tool`` scorers. From live
+LangChain tool objects::
 
     from langchain_core.utils.function_calling import convert_to_openai_tool
     tool_specs = tools_from_openai([convert_to_openai_tool(t) for t in tools])
@@ -153,3 +149,19 @@ def tools_from_openai(functions: list[dict]) -> list[dict]:
         ]
         specs.append({"name": fn["name"], "params": params})
     return specs
+
+
+def to_trace(capture: dict) -> dict:
+    """Convert a captured LangGraph run into a canonical trace dict.
+
+    ``capture`` is ``{"messages": [...], "tools": [...]?}`` plus optional ``session_id`` /
+    ``input`` / ``goal`` metadata. This is the entry point the ``grader run --from langgraph``
+    CLI uses.
+    """
+    return to_session(
+        capture["messages"],
+        tools=tools_from_openai(capture.get("tools", [])),
+        session_id=capture.get("session_id"),
+        input=capture.get("input"),
+        goal=capture.get("goal"),
+    )

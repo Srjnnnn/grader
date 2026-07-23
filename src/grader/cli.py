@@ -11,13 +11,15 @@ Importing this module registers the built-in scorers so the catalog is populated
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
+from grader.adapters import ADAPTERS
 from grader.report import Report, build_report, format_summary
 from grader.scorers import BUILTINS  # importing also registers the built-in scorers
 from grader.scoring import registered_scorers, run
-from grader.trace import load_session
+from grader.trace import load_session, parse_session
 
 
 def _select_scorers(names: list[str]):
@@ -44,11 +46,19 @@ def _exit_code(report: Report) -> int:
     return 0
 
 
+def _load_trace(path: str, source: str):
+    """Load a canonical trace, or convert a framework capture via its ``--from`` adapter."""
+    if source == "canonical":
+        return load_session(path)
+    capture = json.loads(Path(path).read_text(encoding="utf-8"))
+    return parse_session(ADAPTERS[source](capture))
+
+
 def _run(args) -> int:
     try:
-        session = load_session(args.trace)
+        session = _load_trace(args.trace, args.source)
         scorers = _select_scorers(args.scorer)
-    except Exception as exc:  # invalid trace, missing file, or unknown scorer
+    except Exception as exc:  # invalid trace, missing file, bad capture, or unknown scorer
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
@@ -67,6 +77,13 @@ def main(argv: list[str] | None = None) -> int:
 
     run_p = sub.add_parser("run", help="score a trace file")
     run_p.add_argument("trace", help="path to a trace JSON file")
+    run_p.add_argument(
+        "--from",
+        dest="source",
+        default="canonical",
+        choices=["canonical", *ADAPTERS],
+        help="input format; a non-canonical value converts a framework capture first",
+    )
     run_p.add_argument(
         "--scorer",
         action="append",
