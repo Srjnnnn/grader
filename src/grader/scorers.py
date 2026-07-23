@@ -125,3 +125,8 @@ def known_tool(step, ctx):
         kind="boolean",
         rationale=None if declared else f"tool {step.tool!r} is not declared",
     )
+
+
+#: The canonical built-in scorer set — the CLI's default when none are named. Distinct from
+#: the global registry (which also holds anything else that decorated ``@scorer``).
+BUILTINS = [no_tool_errors, no_duplicate_calls, arg_validity, known_tool]

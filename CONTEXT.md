@@ -89,3 +89,15 @@ Redundant call — the earlier attempt produced no answer.
 **Run**:
 One pass of a chosen set of scorers over one parsed trace, producing a stateless report.
 Nothing persists between runs.
+
+**Report**:
+The stateless output of a run — the scorers that ran, the per-unit ScoreRecords, session
+and per-trajectory Aggregates, and any ErrorRecords. Built by `build_report(session,
+records)`; serialized to JSON and to a printed summary.
+_Avoid_: result, output
+
+**Aggregate**:
+A roll-up of one scorer's Scores within a scope (a trajectory, or the whole session),
+shaped by score kind — `pass_rate` for boolean, `mean`/`min`/`max` for numeric, value
+`counts` for categorical.
+_Avoid_: summary stat, rollup

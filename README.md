@@ -1,29 +1,292 @@
 # grader
 
-An **agentic AI evaluation platform** — a Python library (plus a thin CLI) that scores
-recorded agent traces against a canonical schema.
+A deterministic, reference-free **evaluator for agentic AI traces** — a small Python
+library plus a thin CLI that scores an already-recorded agent run and tells you where it
+went wrong, with no ground-truth labels and no LLM judge.
 
-## What it is
+`grader` is **evaluator-only**: it ingests traces that were recorded elsewhere and never
+runs an agent, calls a model, or invokes a tool itself. It scores at three levels —
 
-`grader` is **evaluator-only**: it ingests already-recorded agent traces (it never runs
-agents or calls models itself) and scores them at three levels:
+- **step / tool** — a single agent decision (which tool, which args, did it error),
+- **trajectory** — the ordered path of steps taken to pursue one goal,
+- **session** — the whole interaction, which may hold one or more trajectories —
 
-- **step / tool** — a single agent decision (which tool, which args, did it error)
-- **trajectory** — the ordered path of steps taken to pursue one goal
-- **session** — the whole interaction, which may contain one or more trajectories
+and emits a **stateless per-run report** (machine JSON + a readable summary). Nothing
+persists between runs.
 
-The first cut ships **deterministic, reference-free** scorers (no ground-truth labels, no
-LLM judge required) and emits **stateless per-run reports** (JSON + a printed summary).
+---
+
+## Install
+
+Requires Python ≥ 3.10. The only runtime dependency is `pydantic`.
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -e .            # installs the `grader` command
+pip install -e ".[dev]"     # …plus pytest, for running the test suite
+```
+
+Every command below can also be run without installing the console script, via
+`python -m grader …`.
+
+---
+
+## Quickstart
+
+Score a trace with every built-in scorer and print a summary:
+
+```bash
+grader run trace.json
+```
+
+```
+Session sess-restaurant — 4 scorer(s), 4 score(s), 0 error(s)
+
+Session aggregates:
+  no_tool_errors: 1/2 passed (50%)
+  no_duplicate_calls: 2/2 passed (100%)
+
+Trajectory traj-book:
+  no_tool_errors: 1/2 passed (50%)
+  no_duplicate_calls: 2/2 passed (100%)
+```
+
+Emit the machine-readable report instead, or write it to a file, or run a subset of
+scorers:
+
+```bash
+grader run trace.json --json              # JSON report to stdout (for piping)
+grader run trace.json -o report.json      # write JSON to a file (summary still printed)
+grader run trace.json --scorer no_tool_errors --scorer arg_validity
+```
+
+### Exit codes
+
+The exit code is layered so CI can tell "the agent misbehaved" apart from "grader
+couldn't score this":
+
+| Code | Meaning |
+|------|---------|
+| `0`  | Clean run — every boolean verdict passed. |
+| `1`  | Ran fine, but at least one verdict **failed** (look at your agent). |
+| `2`  | Could **not score cleanly** — invalid/missing trace, or a scorer crashed (fix your grader/trace). |
+
+---
+
+## The trace format
+
+A trace is a JSON tree: **`Session` ⊇ `Trajectory` ⊇ `Step`**, one-to-many at each
+boundary. A session usually holds exactly one trajectory. Steps are a discriminated union
+on `kind` — `tool_call`, `message`, or `reasoning`.
+
+IDs are optional when hand-authoring; any you omit are assigned positionally (`traj-0`,
+`step-0.2`) so every unit is addressable. Unknown fields are rejected, so a malformed trace
+fails loudly at the boundary.
+
+```json
+{
+  "id": "sess-restaurant",
+  "input": "Book me a table for two tonight in Berlin",
+  "tools": [
+    {
+      "name": "book_table",
+      "params": [
+        { "name": "restaurant", "type": "string", "required": true },
+        { "name": "party_size", "type": "number", "required": true }
+      ]
+    }
+  ],
+  "trajectories": [
+    {
+      "id": "traj-book",
+      "goal": "Book a restaurant table",
+      "steps": [
+        {
+          "kind": "reasoning",
+          "content": "I'll try to book Osteria."
+        },
+        {
+          "kind": "tool_call",
+          "tool": "book_table",
+          "args": { "restaurant": "Osteria", "party_size": 2, "time": "20:00" },
+          "output": null,
+          "error": "no availability at requested time"
+        },
+        {
+          "kind": "message",
+          "role": "assistant",
+          "content": "Sorry, Osteria is fully booked tonight."
+        }
+      ]
+    }
+  ]
+}
+```
+
+### Declaring tools
+
+The optional `tools` block on a `Session` makes the trace **self-describing**, which is
+what keeps tool checks reference-free (nothing external is supplied at scoring time). Each
+tool declares its parameters with an optional JSON `type`
+(`string` / `number` / `boolean` / `object` / `array`) and a `required` flag (default
+`true`). A trace that declares **no** tools is still valid — the tool-schema scorers simply
+stay silent on it (see below).
+
+---
+
+## Built-in scorers
+
+All first-cut scorers are step/tool-level, boolean, and **positive-polarity**
+(`value=true` means the check *passed*). They score `tool_call` steps only.
+
+| Scorer | `true` when… | Abstains when… |
+|--------|--------------|----------------|
+| `no_tool_errors` | the call reported no `error` | — |
+| `no_duplicate_calls` | the call does **not** redundantly repeat an earlier **successful** identical `(tool, args)` call in the same trajectory (a retry *after an error* is fine) | — |
+| `arg_validity` | the args satisfy the tool's declared spec — no missing required param, no undeclared param, no type mismatch (`true` booleans do **not** satisfy `number`) | no tools declared, or the tool isn't declared |
+| `known_tool` | the called tool is in the session's declared tool set | no tools declared |
+
+"Abstain" means the scorer emits **nothing** for that unit — never a `false` or a zero — so
+a trace that declares no tools gets no spurious failures.
+
+---
+
+## The report
+
+`grader run` builds a `Report` and serializes it. The JSON keeps both per-unit detail and
+roll-ups:
+
+```jsonc
+{
+  "session_id": "sess-restaurant",
+  "scorers": ["no_tool_errors", "no_duplicate_calls", "arg_validity", "known_tool"],
+  "scores": [
+    {
+      "unit_id": "step-book",
+      "level": "step",
+      "score": {
+        "name": "no_tool_errors",
+        "value": false,
+        "kind": "boolean",
+        "rationale": "no availability at requested time",
+        "metadata": {}
+      }
+    }
+    // …one entry per (unit, verdict)
+  ],
+  "aggregates": {
+    "session":      { "no_tool_errors": { "kind": "boolean", "passed": 1, "total": 2, "pass_rate": 0.5 } },
+    "trajectories": { "traj-book": { "no_tool_errors": { "kind": "boolean", "passed": 1, "total": 2, "pass_rate": 0.5 } } }
+  },
+  "errors": []
+}
+```
+
+**Aggregates** roll up one scorer's scores within a scope (each trajectory, and the whole
+session), shaped by score kind:
+
+- `boolean` → `{ passed, total, pass_rate }`
+- `numeric` → `{ count, mean, min, max }`
+- `categorical` → `{ counts: { value: n } }`
+
+**Errors** are a distinct top-level list: when a scorer raises, it's isolated into an
+`ErrorRecord` (`unit_id`, `level`, `scorer_name`, `error`) and the run continues — a crash
+is not a verdict.
+
+---
+
+## Library API
+
+The CLI is a thin wrapper; the same pipeline is available directly:
+
+```python
+from grader.trace import load_session
+from grader.scoring import run
+from grader.scorers import BUILTINS
+from grader.report import build_report, format_summary
+
+session = load_session("trace.json")          # parse + validate
+records = run(session, BUILTINS)               # -> list[ScoreRecord | ErrorRecord]
+report  = build_report(session, records, BUILTINS)
+
+print(format_summary(report))                  # readable text
+report.model_dump_json(indent=2)               # machine JSON
+```
+
+`run(session, scorers, *, strict=False)` is a pure function: the same trace and scorers
+always produce byte-identical output (records come out in tree order × scorer order). With
+`strict=True` a scorer exception propagates instead of being isolated — handy in tests.
+
+### Writing your own scorer
+
+A scorer is a **registered callable** — decorate a function with `@scorer`, declare the
+level (and, for step scorers, an optional step `kind`), and return one `Score`, a list of
+them, or `None` to abstain:
+
+```python
+from grader.scoring import scorer, Score
+
+@scorer(level="step", kind="tool_call")
+def args_are_nonempty(step, ctx):
+    if not step.args:
+        return Score(name="args_are_nonempty", value=False, kind="boolean",
+                     rationale="called with no arguments")
+    return Score(name="args_are_nonempty", value=True, kind="boolean")
+```
+
+- **Signature** is uniform at every level: `(unit, ctx)`. `ctx` is a read-only
+  `ScoringContext` carrying the unit's ancestors (`ctx.session`, `ctx.trajectory`) and its
+  position among siblings (`ctx.index`).
+- **Level** is one of `"session"`, `"trajectory"`, `"step"`. A step scorer may narrow to a
+  step `kind` (e.g. `"tool_call"`); the harness then only ever hands it matching steps.
+- **Return** `Score | list[Score] | None`. `None`/empty = abstain (recorded as nothing).
+- **`Score`** is `{ name, value, kind, rationale?, metadata? }` with
+  `kind ∈ {numeric, boolean, categorical}`.
+- Registering two scorers under the same name raises at decoration time.
+
+Pass your scorer explicitly to `run(session, [args_are_nonempty])`, or run it from the CLI
+by name once it's registered: `grader run trace.json --scorer args_are_nonempty`.
+
+---
+
+## Project layout
+
+```
+src/grader/
+  trace.py     # the canonical trace schema (Session/Trajectory/Step, ToolSpec/ParamSpec)
+  scoring.py   # the scorer interface + run harness (Score, ScoreRecord, ErrorRecord, run)
+  scorers.py   # the built-in scorer set (+ BUILTINS)
+  report.py    # Report, Aggregate union, build_report, format_summary
+  cli.py       # the `grader` command
+tests/
+  fixtures/    # example traces used across the suite
+docs/adr/      # architecture decision records
+CONTEXT.md     # the project glossary (ubiquitous language)
+```
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+python -m pytest            # the full suite
+```
+
+See **`CONTEXT.md`** for the domain vocabulary and **`docs/adr/`** for the decisions behind
+the interface (scorers as callables, the flat record stream, tool declarations in the
+trace, the aggregation model, and the layered exit codes).
+
+---
 
 ## Roadmap (future efforts, out of scope for the first cut)
 
-- LLM-as-judge scorers
+- LLM-as-judge scorers (fuzzier verdicts code can't decide)
 - Reference-based scoring + a datasets / ground-truth subsystem
+- Trajectory- and session-level scorer sets (path efficiency, end-to-end outcomes)
 - Run persistence + cross-run / regression comparison
-- Import adapters (OpenTelemetry, LangSmith, …)
+- Import adapters (OpenTelemetry, LangSmith, …) → the canonical schema
 - Live production monitoring + dashboard
 
 ## Planning
 
-This project is charted with `/wayfinder`. The map and its decision/build tickets live in
-this repo's GitHub Issues (see the issue labelled `wayfinder:map`).
+This project is charted with `/wayfinder`; the map and its tickets live in this repo's
+GitHub Issues (see the issue labelled `wayfinder:map`).
