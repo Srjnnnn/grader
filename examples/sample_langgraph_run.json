@@ -1,0 +1,100 @@
+{
+  "_comment": "A trimmed but realistic capture of result['messages'] + tool schemas from a create_react_agent run. Real LangChain dumps carry more fields (id, additional_kwargs, response_metadata, usage) — the adapter ignores anything it doesn't need.",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "Look up current weather for a city.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": { "type": "string" },
+            "units": { "type": "string" }
+          },
+          "required": ["city"]
+        }
+      }
+    }
+  ],
+  "messages": [
+    {
+      "type": "human",
+      "content": "What's the weather in Paris and Berlin?"
+    },
+    {
+      "type": "ai",
+      "content": "",
+      "tool_calls": [
+        { "name": "get_weather", "args": { "city": "Paris" }, "id": "call_1", "type": "tool_call" }
+      ]
+    },
+    {
+      "type": "tool",
+      "name": "get_weather",
+      "tool_call_id": "call_1",
+      "status": "success",
+      "content": "Paris: 17C, cloudy"
+    },
+    {
+      "type": "ai",
+      "content": "",
+      "tool_calls": [
+        { "name": "get_weather", "args": { "city": "Paris" }, "id": "call_2", "type": "tool_call" }
+      ]
+    },
+    {
+      "type": "tool",
+      "name": "get_weather",
+      "tool_call_id": "call_2",
+      "status": "success",
+      "content": "Paris: 17C, cloudy"
+    },
+    {
+      "type": "ai",
+      "content": "",
+      "tool_calls": [
+        { "name": "get_weather", "args": { "city": "Berln" }, "id": "call_3", "type": "tool_call" }
+      ]
+    },
+    {
+      "type": "tool",
+      "name": "get_weather",
+      "tool_call_id": "call_3",
+      "status": "error",
+      "content": "unknown city 'Berln'"
+    },
+    {
+      "type": "ai",
+      "content": "",
+      "tool_calls": [
+        { "name": "get_weather", "args": { "city": "Berlin" }, "id": "call_4", "type": "tool_call" }
+      ]
+    },
+    {
+      "type": "tool",
+      "name": "get_weather",
+      "tool_call_id": "call_4",
+      "status": "success",
+      "content": "Berlin: 12C, rainy"
+    },
+    {
+      "type": "ai",
+      "content": "",
+      "tool_calls": [
+        { "name": "search_web", "args": { "q": "Berlin weather forecast" }, "id": "call_5", "type": "tool_call" }
+      ]
+    },
+    {
+      "type": "tool",
+      "name": "search_web",
+      "tool_call_id": "call_5",
+      "status": "success",
+      "content": "(some search results)"
+    },
+    {
+      "type": "ai",
+      "content": "It's 17C and cloudy in Paris, and 12C and rainy in Berlin."
+    }
+  ]
+}
