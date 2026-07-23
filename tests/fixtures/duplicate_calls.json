@@ -1,0 +1,31 @@
+{
+  "input": "What's the weather in Paris?",
+  "trajectories": [
+    {
+      "goal": "Answer a weather question",
+      "steps": [
+        {
+          "kind": "reasoning",
+          "content": "I should look up the current weather for Paris."
+        },
+        {
+          "kind": "tool_call",
+          "tool": "get_weather",
+          "args": { "city": "Paris" },
+          "output": { "temp_c": 17, "condition": "cloudy" }
+        },
+        {
+          "kind": "tool_call",
+          "tool": "get_weather",
+          "args": { "city": "Paris" },
+          "output": { "temp_c": 17, "condition": "cloudy" }
+        },
+        {
+          "kind": "message",
+          "role": "assistant",
+          "content": "It's 17°C and cloudy in Paris."
+        }
+      ]
+    }
+  ]
+}

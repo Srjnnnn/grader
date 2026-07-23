@@ -1,0 +1,34 @@
+{
+  "id": "sess-multi",
+  "input": "Add milk to my shopping list, then tell me a joke",
+  "trajectories": [
+    {
+      "id": "traj-list",
+      "goal": "Add an item to the shopping list",
+      "steps": [
+        {
+          "kind": "tool_call",
+          "tool": "add_to_list",
+          "args": { "list": "shopping", "item": "milk" },
+          "output": { "ok": true }
+        },
+        {
+          "kind": "message",
+          "role": "assistant",
+          "content": "Added milk to your shopping list."
+        }
+      ]
+    },
+    {
+      "id": "traj-joke",
+      "goal": "Tell a joke",
+      "steps": [
+        {
+          "kind": "message",
+          "role": "assistant",
+          "content": "Why did the agent cross the road? To resolve the ticket on the other side."
+        }
+      ]
+    }
+  ]
+}
