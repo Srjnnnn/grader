@@ -39,8 +39,18 @@ _Avoid_: field, property, argument schema
 
 **Scorer**:
 A registered callable that inspects one unit at a declared level and emits zero or more
-Scores. Reference-free and deterministic in the first cut.
+Scores. Carries an [[Effect]]: `pure` scorers are deterministic and do no I/O (every
+built-in today); `model` scorers may call a model. The engine itself never does — only a
+scorer may.
 _Avoid_: check, metric, evaluator, judge
+
+**Effect**:
+A scorer's declared purity — `pure` (deterministic, no I/O) or `model` (may call a model /
+do I/O). The default is `pure`. The harness keeps a **pure core**: a Run over only `pure`
+scorers is a pure function with byte-identical output; `model` verdicts are labelled in the
+Report as non-deterministic. This is what lets `grader` admit LLM judges later without the
+core losing its provable-verdict guarantee.
+_Avoid_: purity flag, side-effect, kind (already taken by Score/Step)
 
 **Level**:
 The trace tier a scorer targets — `step`, `trajectory`, or `session`. A step scorer may
@@ -95,6 +105,13 @@ _Avoid_: importer, connector, parser
 **Run**:
 One pass of a chosen set of scorers over one parsed trace, producing a stateless report.
 Nothing persists between runs.
+
+**Comparison**:
+A stateless diff of two or more Reports, keyed by `(scorer, scope)`, reporting per-scorer
+Aggregate deltas across runs (`grader diff a.json b.json`). Aggregate-only by design — it
+makes no per-unit claims, because units of a non-deterministic agent don't correspond across
+runs. Operates purely on Report files the user supplies; stores nothing.
+_Avoid_: regression check, comparison run, history
 
 **Report**:
 The stateless output of a run — the scorers that ran, the per-unit ScoreRecords, session

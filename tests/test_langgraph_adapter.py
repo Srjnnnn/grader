@@ -82,6 +82,8 @@ def test_run_from_langgraph_emits_json(capsys) -> None:
         "no_duplicate_calls",
         "arg_validity",
         "known_tool",
+        "ended_cleanly",
+        "terminal_step_kind",
     ]
     assert code == 1
 

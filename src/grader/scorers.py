@@ -127,6 +127,54 @@ def known_tool(step, ctx):
     )
 
 
+# --- Trajectory-level set (ticket #12): path-quality checks over the ordered steps ---
+
+
+@scorer(level="trajectory")
+def ended_cleanly(trajectory, ctx):
+    """Pass when the trajectory's *last* ``tool_call`` step did not error.
+
+    A path-terminal signal the step-level set can't express — it judges the final action's
+    outcome, not each call in isolation. Abstains (returns ``None``) when the trajectory made
+    no tool calls at all: there is no final action to judge.
+    """
+    calls = [s for s in trajectory.steps if s.kind == "tool_call"]
+    if not calls:
+        return None
+    last = calls[-1]
+    return Score(
+        name="ended_cleanly",
+        value=not last.failed,
+        kind="boolean",
+        rationale=f"final call to {last.tool!r} errored: {last.error}" if last.failed else None,
+    )
+
+
+@scorer(level="trajectory")
+def terminal_step_kind(trajectory, ctx):
+    """Report the ``kind`` of the trajectory's final step as a categorical fact.
+
+    Deliberately *not* a pass/fail: whether trailing off in a ``tool_call`` or ``reasoning``
+    (rather than concluding with a ``message``) is a problem depends on the agent and the
+    capture, so this states the terminal shape and lets the report/consumer judge. Abstains
+    on an empty trajectory — there is no terminal step.
+    """
+    if not trajectory.steps:
+        return None
+    return Score(
+        name="terminal_step_kind",
+        value=trajectory.steps[-1].kind,
+        kind="categorical",
+    )
+
+
 #: The canonical built-in scorer set — the CLI's default when none are named. Distinct from
 #: the global registry (which also holds anything else that decorated ``@scorer``).
-BUILTINS = [no_tool_errors, no_duplicate_calls, arg_validity, known_tool]
+BUILTINS = [
+    no_tool_errors,
+    no_duplicate_calls,
+    arg_validity,
+    known_tool,
+    ended_cleanly,
+    terminal_step_kind,
+]

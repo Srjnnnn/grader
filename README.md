@@ -1,11 +1,16 @@
 # grader
 
-A deterministic, reference-free **evaluator for agentic AI traces** — a small Python
-library plus a thin CLI that scores an already-recorded agent run and tells you where it
-went wrong, with no ground-truth labels and no LLM judge.
+A deterministic-first **evaluator for agentic AI traces** — a small Python library plus a
+thin CLI that scores an already-recorded agent run and tells you where it went wrong. Every
+verdict it ships today is deterministic and reference-free: no ground-truth labels, no LLM
+judge, reproducible byte-for-byte.
 
 `grader` is **evaluator-only**: it ingests traces that were recorded elsewhere and never
-runs an agent, calls a model, or invokes a tool itself. It scores at three levels —
+runs an agent itself. That invariant lives at the *engine* level — the schema, harness, and
+report builder do no I/O and never call a model. A *scorer* is the only place an effect could
+enter: today every scorer is pure (deterministic, no I/O), and the interface is deliberately
+built to admit model-calling scorers (LLM judges) later without the pure core losing its
+guarantees. It scores at three levels —
 
 - **step / tool** — a single agent decision (which tool, which args, did it error),
 - **trajectory** — the ordered path of steps taken to pursue one goal,
@@ -80,6 +85,11 @@ couldn't score this":
 | `0`  | Clean run — every boolean verdict passed. |
 | `1`  | Ran fine, but at least one verdict **failed** (look at your agent). |
 | `2`  | Could **not score cleanly** — invalid/missing trace, or a scorer crashed (fix your grader/trace). |
+
+A single run gives you **absolute** gates ("zero tool errors", "pass-rate must be 100%").
+Catching a *regression* — "this PR made the agent worse than before" — means comparing two
+runs, which is a stateless diff of their reports (`grader diff`, on the roadmap), not
+something one run's exit code can tell you.
 
 ---
 
@@ -223,9 +233,13 @@ print(format_summary(report))                  # readable text
 report.model_dump_json(indent=2)               # machine JSON
 ```
 
-`run(session, scorers, *, strict=False)` is a pure function: the same trace and scorers
-always produce byte-identical output (records come out in tree order × scorer order). With
-`strict=True` a scorer exception propagates instead of being isolated — handy in tests.
+`run(session, scorers, *, strict=False)` is a pure function of the trace and the scorers:
+with today's scorers — all deterministic and I/O-free — the same inputs always produce
+byte-identical output (records come out in tree order × scorer order). That guarantee is
+scoped to such **pure** scorers by design; the interface is built so that a future
+model-calling scorer (an LLM judge) is a distinct, labelled category and never silently
+erodes the reproducible core. With `strict=True` a scorer exception propagates instead of
+being isolated — handy in tests.
 
 ### Writing your own scorer
 
@@ -288,15 +302,24 @@ trace, the aggregation model, and the layered exit codes).
 
 ---
 
-## Roadmap (future efforts, out of scope for the first cut)
+## Roadmap
 
-- LLM-as-judge scorers (fuzzier verdicts code can't decide)
+`grader` is a **deterministic-first platform**; the items below are planned stages *of it*
+(see the wayfinder map in Issues, and `docs/adr/` for the decisions behind them):
+
+- Trajectory- and session-level scorer sets (path efficiency, end-to-end outcomes) — next up
+- An effect tag on scorers (`pure` / `model`) so the pure core is preserved as judges arrive
+- Aggregate cross-run comparison — `grader diff a.json b.json` over report files, no storage
+- More import adapters (OpenTelemetry, LangSmith, OpenAI, …) → the canonical schema
+  (LangGraph ships today via `grader run --from langgraph`; see `grader.adapters`)
+- LLM-as-judge scorers (fuzzier verdicts code can't decide) — a `model`-effect category
 - Reference-based scoring + a datasets / ground-truth subsystem
-- Trajectory- and session-level scorer sets (path efficiency, end-to-end outcomes)
-- Run persistence + cross-run / regression comparison
-- More import adapters (OpenTelemetry, OpenAI, …) → the canonical schema (LangGraph ships
-  today via `grader run --from langgraph`; see `grader.adapters`)
-- Live production monitoring + dashboard
+
+Deliberately **out of scope** — separate future efforts, not this platform:
+
+- **Run persistence** — a stored, queryable history of runs. `grader` emits and diffs report
+  *files*; it never stores them.
+- **Live production monitoring + dashboard**
 
 ## Planning
 
