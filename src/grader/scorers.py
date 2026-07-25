@@ -108,6 +108,20 @@ def arg_validity(step, ctx):
     )
 
 
+def _tool_calls(session):
+    """Every ``tool_call`` step in the session, in tree order."""
+    return [s for t in session.trajectories for s in t.steps if s.kind == "tool_call"]
+
+
+def _is_known(step, specs) -> bool:
+    """Whether a call names a declared tool.
+
+    The shared predicate behind both ``known_tool`` and its session-level roll-up
+    (ADR-0010).
+    """
+    return step.tool in specs
+
+
 @scorer(level="step", kind="tool_call")
 def known_tool(step, ctx):
     """Pass when the called tool was declared available; fail when it wasn't.
@@ -118,7 +132,7 @@ def known_tool(step, ctx):
     specs = _tool_specs(ctx)
     if not specs:
         return None
-    declared = step.tool in specs
+    declared = _is_known(step, specs)
     return Score(
         name="known_tool",
         value=declared,
@@ -130,6 +144,22 @@ def known_tool(step, ctx):
 # --- Trajectory-level set (ticket #12): path-quality checks over the ordered steps ---
 
 
+def _final_tool_call(trajectory):
+    """The trajectory's last ``tool_call`` step, or ``None`` if it made none."""
+    calls = [s for s in trajectory.steps if s.kind == "tool_call"]
+    return calls[-1] if calls else None
+
+
+def _ended_cleanly(trajectory) -> bool | None:
+    """Whether the trajectory's final tool call succeeded; ``None`` if it made none.
+
+    The shared predicate behind both ``ended_cleanly`` and its session-level roll-up
+    (ADR-0010). The judgement lives here once, so the two scorers cannot drift apart.
+    """
+    last = _final_tool_call(trajectory)
+    return None if last is None else not last.failed
+
+
 @scorer(level="trajectory")
 def ended_cleanly(trajectory, ctx):
     """Pass when the trajectory's *last* ``tool_call`` step did not error.
@@ -138,15 +168,85 @@ def ended_cleanly(trajectory, ctx):
     outcome, not each call in isolation. Abstains (returns ``None``) when the trajectory made
     no tool calls at all: there is no final action to judge.
     """
-    calls = [s for s in trajectory.steps if s.kind == "tool_call"]
-    if not calls:
+    clean = _ended_cleanly(trajectory)
+    if clean is None:
         return None
-    last = calls[-1]
+    last = _final_tool_call(trajectory)
     return Score(
         name="ended_cleanly",
-        value=not last.failed,
+        value=clean,
         kind="boolean",
-        rationale=f"final call to {last.tool!r} errored: {last.error}" if last.failed else None,
+        rationale=None if clean else f"final call to {last.tool!r} errored: {last.error}",
+    )
+
+
+# --- Session-level roll-ups (ticket #14): gateable whole-session verdicts (ADR-0010) ---
+
+
+@scorer(level="session")
+def all_trajectories_ended_cleanly(session, ctx):
+    """Pass when every trajectory that made a tool call ended on a successful one.
+
+    The session-level roll-up of :func:`ended_cleanly`, sharing its predicate. Exists so CI
+    has one thing to gate on instead of N per-trajectory verdicts.
+    """
+    verdicts = {t.id: _ended_cleanly(t) for t in session.trajectories}
+    judged = [v for v in verdicts.values() if v is not None]
+    if not judged:
+        return None
+    dirty = [tid for tid, clean in verdicts.items() if clean is False]
+    return Score(
+        name="all_trajectories_ended_cleanly",
+        value=not dirty,
+        kind="boolean",
+        rationale=f"ended on an error: {', '.join(dirty)}" if dirty else None,
+    )
+
+
+@scorer(level="session")
+def all_tools_known(session, ctx):
+    """Pass when every tool call in the session named a declared tool.
+
+    The session-level roll-up of :func:`known_tool`, sharing its predicate. Abstains when the
+    session declares no tools, and — per ADR-0010 — also when it made no calls at all: "every
+    call used a known tool" is unanswered for a session that never called anything, not
+    healthy.
+    """
+    specs = _tool_specs(ctx)
+    calls = _tool_calls(session)
+    if not specs or not calls:
+        return None
+    invented = sorted({c.tool for c in calls if not _is_known(c, specs)})
+    return Score(
+        name="all_tools_known",
+        value=not invented,
+        kind="boolean",
+        rationale=f"undeclared: {', '.join(invented)}" if invented else None,
+    )
+
+
+@scorer(level="session")
+def tool_success_rate(session, ctx):
+    """The fraction of the session's tool calls that did not error — 1.0 is healthy.
+
+    The session-level roll-up of :func:`no_tool_errors`, sharing its judgement (a call's own
+    ``failed``). Gated at 1.0, the only non-arbitrary threshold: anything looser is a policy
+    guess, and there is no way for a consumer to override one until ``--fail-on`` exists
+    (ADR-0009). It still earns its place beside the boolean — under ``grader diff`` a move
+    from 0.6 to 0.9 is visible progress, where a pass rate only says failures remain.
+
+    Abstains when the session made no tool calls: the rate is 0/0, not 0.0.
+    """
+    calls = _tool_calls(session)
+    if not calls:
+        return None
+    failures = [c for c in calls if c.failed]
+    return Score(
+        name="tool_success_rate",
+        value=(len(calls) - len(failures)) / len(calls),
+        kind="numeric",
+        fails_below=1.0,
+        rationale=f"{len(failures)} of {len(calls)} calls errored" if failures else None,
     )
 
 
@@ -177,4 +277,7 @@ BUILTINS = [
     known_tool,
     ended_cleanly,
     terminal_step_kind,
+    all_trajectories_ended_cleanly,
+    all_tools_known,
+    tool_success_rate,
 ]

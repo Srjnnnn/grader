@@ -219,3 +219,21 @@ def test_duplicate_scorer_name_raises_at_decoration() -> None:
         @scorer(level="session", name="no_tool_errors")
         def clashing(session, ctx):
             return None
+
+
+# --- Ticket #14: scorers declare an effect (ADR-0007, ADR-0011) ---
+
+
+@scorer(level="session", effect="model")
+def judged_session(session, ctx):
+    """A scorer that would call a model — the effect seam's reason to exist."""
+    return Score(name="judged_session", value=True, kind="boolean")
+
+
+def test_a_scorer_declares_its_effect() -> None:
+    assert judged_session.effect == "model"
+
+
+def test_a_scorer_is_pure_unless_it_says_otherwise() -> None:
+    """Purity is the default, so admitting a judge is always a deliberate act."""
+    assert registered_scorers()["no_tool_errors"].effect == "pure"

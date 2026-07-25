@@ -36,7 +36,7 @@ def test_report_carries_scores_and_a_session_boolean_aggregate() -> None:
     report = build_report(session, records, [no_tool_errors])
 
     assert report.session_id == "sess-restaurant"
-    assert report.scorers == ["no_tool_errors"]
+    assert [s.name for s in report.scorers] == ["no_tool_errors"]
     assert len(report.scores) == 2  # two tool calls
     assert report.errors == []
 
@@ -97,3 +97,36 @@ def test_summary_mentions_session_and_pass_rate() -> None:
     assert "sess-restaurant" in text
     assert "no_tool_errors" in text
     assert "1/2" in text
+
+
+# --- Ticket #14: the report explains itself — scorer identity and determinism (ADR-0011) ---
+
+
+@scorer(level="session", effect="model")
+def report_judge(session, ctx):
+    """Stands in for an LLM judge: its verdicts are not reproducible."""
+    return Score(name="report_judge", value=True, kind="boolean")
+
+
+def test_report_names_each_scorer_with_its_level_and_effect() -> None:
+    """A report file must be readable without importing the scorers that made it."""
+    session = load_session(FIXTURES / "restaurant_booking.json")
+    scorers = [no_tool_errors, report_judge]
+    report = build_report(session, run(session, scorers), scorers)
+    assert [(s.name, s.level, s.effect) for s in report.scorers] == [
+        ("no_tool_errors", "step", "pure"),
+        ("report_judge", "session", "model"),
+    ]
+
+
+def test_aggregates_from_a_model_scorer_are_marked_non_deterministic() -> None:
+    """The guarantee is consumed at the aggregate, so the flag has to travel with it.
+
+    ``grader diff`` compares aggregates, not scorers — an unmarked judge's number would read
+    as a real regression when the judge merely changed its mind.
+    """
+    session = load_session(FIXTURES / "restaurant_booking.json")
+    scorers = [no_tool_errors, report_judge]
+    report = build_report(session, run(session, scorers), scorers)
+    assert report.aggregates.session["no_tool_errors"].deterministic is True
+    assert report.aggregates.session["report_judge"].deterministic is False

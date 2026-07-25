@@ -15,7 +15,7 @@ from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from grader.scoring import ErrorRecord, Score, ScoreRecord
+from grader.scoring import Effect, ErrorRecord, Level, Score, ScoreRecord
 from grader.trace import Session
 
 
@@ -23,14 +23,26 @@ class _Base(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class BooleanAggregate(_Base):
+class _AggregateBase(_Base):
+    """Common to every aggregate shape.
+
+    ``deterministic`` is false once any contributing Score came from a ``model`` scorer, so
+    the reproducibility of a number travels with the number (ADR-0011). A Comparison reads
+    aggregates without loading scorer code, and must not report a judge's change of mind as
+    a regression.
+    """
+
+    deterministic: bool = True
+
+
+class BooleanAggregate(_AggregateBase):
     kind: Literal["boolean"] = "boolean"
     passed: int
     total: int
     pass_rate: float
 
 
-class NumericAggregate(_Base):
+class NumericAggregate(_AggregateBase):
     kind: Literal["numeric"] = "numeric"
     count: int
     mean: float
@@ -38,7 +50,7 @@ class NumericAggregate(_Base):
     max: float
 
 
-class CategoricalAggregate(_Base):
+class CategoricalAggregate(_AggregateBase):
     kind: Literal["categorical"] = "categorical"
     counts: dict[str, int]
 
@@ -56,23 +68,43 @@ class Aggregates(_Base):
     trajectories: dict[str, dict[str, Aggregate]] = Field(default_factory=dict)
 
 
+class ScorerInfo(_Base):
+    """One scorer that ran, as the report records it.
+
+    Carries level and effect so a report file explains itself: ``grader diff`` reads report
+    JSON with no scorer code loaded (ADR-0008), and must be able to tell a reproducible
+    verdict from a judge's opinion without importing anything.
+    """
+
+    name: str
+    level: Level
+    effect: Effect
+
+
 class Report(_Base):
     """The stateless output of one run."""
 
     session_id: str
-    scorers: list[str]
+    scorers: list[ScorerInfo]
     scores: list[ScoreRecord]
     aggregates: Aggregates
     errors: list[ErrorRecord]
 
 
-def _aggregate(scores: list[Score]) -> Aggregate:
+def _aggregate(records: list[ScoreRecord], effects: dict[str, Effect]) -> Aggregate:
     """Roll up a group of same-named Scores into a kind-appropriate Aggregate."""
+    scores = [r.score for r in records]
+    deterministic = all(effects.get(r.scorer_name, "pure") == "pure" for r in records)
     kind = scores[0].kind
     if kind == "boolean":
         total = len(scores)
         passed = sum(1 for s in scores if s.value is True)
-        return BooleanAggregate(passed=passed, total=total, pass_rate=passed / total)
+        return BooleanAggregate(
+            passed=passed,
+            total=total,
+            pass_rate=passed / total,
+            deterministic=deterministic,
+        )
     if kind == "numeric":
         values = [float(s.value) for s in scores]
         return NumericAggregate(
@@ -80,20 +112,29 @@ def _aggregate(scores: list[Score]) -> Aggregate:
             mean=sum(values) / len(values),
             min=min(values),
             max=max(values),
+            deterministic=deterministic,
         )
-    return CategoricalAggregate(counts=dict(Counter(str(s.value) for s in scores)))
+    return CategoricalAggregate(
+        counts=dict(Counter(str(s.value) for s in scores)),
+        deterministic=deterministic,
+    )
 
 
-def _group_by_name(records: list[ScoreRecord]) -> dict[str, list[Score]]:
+def _group_by_name(records: list[ScoreRecord]) -> dict[str, list[ScoreRecord]]:
     """Group score records by their verdict name, preserving first-seen order."""
-    groups: dict[str, list[Score]] = {}
+    groups: dict[str, list[ScoreRecord]] = {}
     for record in records:
-        groups.setdefault(record.score.name, []).append(record.score)
+        groups.setdefault(record.score.name, []).append(record)
     return groups
 
 
-def _aggregate_group(records: list[ScoreRecord]) -> dict[str, Aggregate]:
-    return {name: _aggregate(scores) for name, scores in _group_by_name(records).items()}
+def _aggregate_group(
+    records: list[ScoreRecord], effects: dict[str, Effect]
+) -> dict[str, Aggregate]:
+    return {
+        name: _aggregate(group, effects)
+        for name, group in _group_by_name(records).items()
+    }
 
 
 def _format_aggregate(name: str, agg: Aggregate) -> str:
@@ -158,13 +199,19 @@ def build_report(session: Session, records, scorers) -> Report:
         if traj_id is not None:
             per_traj[traj_id].append(record)
 
+    effects = {s.scorer_name: s.effect for s in scorers}
     aggregates = Aggregates(
-        session=_aggregate_group(scores),
-        trajectories={tid: _aggregate_group(recs) for tid, recs in per_traj.items()},
+        session=_aggregate_group(scores, effects),
+        trajectories={
+            tid: _aggregate_group(recs, effects) for tid, recs in per_traj.items()
+        },
     )
     return Report(
         session_id=session.id,
-        scorers=[s.scorer_name for s in scorers],
+        scorers=[
+            ScorerInfo(name=s.scorer_name, level=s.level, effect=s.effect)
+            for s in scorers
+        ],
         scores=scores,
         aggregates=aggregates,
         errors=errors,

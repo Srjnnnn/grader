@@ -77,13 +77,16 @@ def test_run_from_langgraph_prints_summary(capsys) -> None:
 def test_run_from_langgraph_emits_json(capsys) -> None:
     code = main(["run", str(CAPTURE), "--from", "langgraph", "--json"])
     data = json.loads(capsys.readouterr().out)
-    assert data["scorers"] == [
+    assert [s["name"] for s in data["scorers"]] == [
         "no_tool_errors",
         "no_duplicate_calls",
         "arg_validity",
         "known_tool",
         "ended_cleanly",
         "terminal_step_kind",
+        "all_trajectories_ended_cleanly",
+        "all_tools_known",
+        "tool_success_rate",
     ]
     assert code == 1
 

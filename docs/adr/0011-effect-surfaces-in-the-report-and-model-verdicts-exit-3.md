@@ -81,5 +81,12 @@ reproducible" is genuinely a third question. Teams opt in with
   together while there are no external consumers.
 - `deterministic` must be computed where aggregates are built, which means `build_report`
   needs the scorers' effects — it can no longer be derived from records alone.
+- **`ScoreRecord` gained `scorer_name`, which this decision did not anticipate.** Aggregates
+  group by *score name*, but effect is a property of the *scorer*, and a scorer may emit
+  several differently-named Scores — so score name cannot attribute a verdict to its author.
+  Without the field, `deterministic` would have had to be guessed by name-matching, silently
+  wrong for any multi-verdict scorer. `ErrorRecord` has carried `scorer_name` since ADR-0002;
+  this removes an asymmetry rather than inventing one, but it is a third change to the record
+  stream in one ticket and worth naming as such.
 - Every built-in today is `pure`, so `deterministic` is `true` everywhere and `3` is
   unreachable until the first judge ships. The machinery is inert but exercised by tests.

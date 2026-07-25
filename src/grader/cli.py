@@ -3,7 +3,8 @@
 `grader run <trace.json>` loads a trace, runs the selected scorers (all built-ins by
 default), and reports. It prints a readable summary by default, the JSON report with
 ``--json``, and writes the JSON to a file with ``-o``. Exit codes are layered (see
-``docs/adr/0005``): ``0`` clean, ``1`` a verdict failed, ``2`` the trace could not be scored.
+``docs/adr/0005`` and ``docs/adr/0011``): ``0`` clean, ``1`` a ``pure`` verdict failed,
+``2`` the trace could not be scored, ``3`` only a ``model`` verdict failed.
 
 Importing this module registers the built-in scorers so the catalog is populated.
 """
@@ -36,14 +37,22 @@ def _select_scorers(names: list[str]):
 
 
 def _exit_code(report: Report) -> int:
-    """0 clean, 1 a boolean verdict failed, 2 a scorer crashed."""
+    """0 clean, 1 a `pure` verdict failed, 2 a scorer crashed, 3 only a judge failed.
+
+    Gating follows each Score's own gate rather than its kind (ADR-0009), so a numeric
+    Verdict can fail a build and a boolean Measurement cannot.
+
+    Precedence is ``2 > 1 > 3`` (ADR-0011). A failed ``model`` verdict is held apart from a
+    failed ``pure`` one because it is not reproducible — folding it into ``1`` would make the
+    exit code stop being a function of the trace.
+    """
     if report.errors:
         return 2
-    if any(
-        r.score.kind == "boolean" and r.score.value is False for r in report.scores
-    ):
+    effects = {s.name: s.effect for s in report.scorers}
+    failed = [r for r in report.scores if r.score.failed]
+    if any(effects.get(r.scorer_name) == "pure" for r in failed):
         return 1
-    return 0
+    return 3 if failed else 0
 
 
 def _load_trace(path: str, source: str):
