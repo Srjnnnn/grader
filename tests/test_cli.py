@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from grader.cli import main
-from grader.scoring import scorer
+from grader.scoring import Score, scorer
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -12,6 +12,26 @@ FIXTURES = Path(__file__).parent / "fixtures"
 @scorer(level="step", kind="tool_call")
 def cli_boom(step, ctx):
     raise RuntimeError("boom")
+
+
+@scorer(level="session")
+def cli_low_numeric(session, ctx):
+    """A numeric Verdict below its gate — the case `kind == "boolean"` could never catch."""
+    return Score(name="cli_low_numeric", value=0.5, kind="numeric", fails_below=0.8)
+
+
+@scorer(level="session", effect="model")
+def cli_judge_fails(session, ctx):
+    """A judge returning an unfavourable, unreproducible verdict."""
+    return Score(name="cli_judge_fails", value=False, kind="boolean")
+
+
+@scorer(level="session")
+def cli_false_measurement(session, ctx):
+    """A boolean that opted out of gating — reported, but never a build failure."""
+    return Score(
+        name="cli_false_measurement", value=False, kind="boolean", fails_below=None
+    )
 
 
 # --- Slice 5: CLI happy path (summary, exit codes, --json, -o, --scorer) ---
@@ -56,7 +76,7 @@ def test_scorer_selection_limits_the_run(capsys) -> None:
         ]
     )
     data = json.loads(capsys.readouterr().out)
-    assert data["scorers"] == ["known_tool"]
+    assert [s["name"] for s in data["scorers"]] == ["known_tool"]
     assert data["scores"] == []  # known_tool abstains (no tools declared)
     assert code == 0
 
@@ -86,3 +106,67 @@ def test_scorer_crash_exits_two(capsys) -> None:
         ["run", str(FIXTURES / "restaurant_booking.json"), "--scorer", "cli_boom"]
     )
     assert code == 2  # isolated ErrorRecords ⇒ could-not-score-cleanly
+
+
+# --- Ticket #14: the exit code follows each Score's gate, not its kind (ADR-0009) ---
+
+
+def test_a_numeric_below_its_gate_fails_the_build(capsys) -> None:
+    """The whole point of gating numerics: a bad number can now stop CI."""
+    code = main(
+        ["run", str(FIXTURES / "multi_trajectory.json"), "--scorer", "cli_low_numeric"]
+    )
+    assert code == 1
+
+
+def test_a_false_measurement_does_not_fail_the_build(capsys) -> None:
+    """Opting out is real: a `False` that carries no gate is reported, not enforced."""
+    code = main(
+        [
+            "run",
+            str(FIXTURES / "multi_trajectory.json"),
+            "--scorer",
+            "cli_false_measurement",
+        ]
+    )
+    assert code == 0
+
+
+# --- Ticket #14: exit 3 separates a judge's opinion from a reproducible defect (ADR-0011) ---
+
+
+def test_a_failing_model_verdict_exits_three(capsys) -> None:
+    """Not 1: rerunning could give a different answer, so it must not look like a defect."""
+    code = main(
+        ["run", str(FIXTURES / "multi_trajectory.json"), "--scorer", "cli_judge_fails"]
+    )
+    assert code == 3
+
+
+def test_a_failing_pure_verdict_outranks_a_failing_judge(capsys) -> None:
+    """Precedence 2 > 1 > 3: report the reproducible problem, which is the actionable one."""
+    code = main(
+        [
+            "run",
+            str(FIXTURES / "restaurant_booking.json"),
+            "--scorer",
+            "no_tool_errors",
+            "--scorer",
+            "cli_judge_fails",
+        ]
+    )
+    assert code == 1
+
+
+def test_a_crash_outranks_a_failing_judge(capsys) -> None:
+    code = main(
+        [
+            "run",
+            str(FIXTURES / "restaurant_booking.json"),
+            "--scorer",
+            "cli_boom",
+            "--scorer",
+            "cli_judge_fails",
+        ]
+    )
+    assert code == 2

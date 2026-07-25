@@ -57,9 +57,23 @@ The trace tier a scorer targets — `step`, `trajectory`, or `session`. A step s
 further narrow to a step `kind` (e.g. `tool_call`).
 
 **Score**:
-A single verdict a scorer emits about a unit — `{ name, value, kind, rationale?, metadata? }`
-where `kind` is `numeric[0,1] | boolean | categorical`.
+A single judgement a scorer emits about a unit — `{ name, value, kind, rationale?, metadata? }`
+where `kind` is `numeric[0,1] | boolean | categorical`. Every Score is one of two species,
+told apart by nothing but whether it carries a [[Gate]]:
+
+- a **Verdict** carries one, and can therefore fail a build;
+- a **Measurement** carries none, and is only ever reported.
+
+`no_tool_errors` is a Verdict; `terminal_step_kind` is a Measurement.
 _Avoid_: result, rating, grade
+
+**Gate**:
+The threshold a Score carries, above which it is healthy. A gated Score **fails when
+`value < threshold`** — one direction, always, which is what [[Positive polarity]] buys.
+A boolean is the two-point case (`True` is 1.0, `False` is 0.0), so gating one at `1.0`
+means "`False` fails". A categorical has no position on that line and so is structurally
+incapable of gating — a Measurement by construction, needing no opt-out.
+_Avoid_: threshold (that's the gate's value, not the concept), severity, polarity
 
 **ScoringContext**:
 The read-only surroundings handed to a scorer alongside its unit — the unit's ancestors
@@ -68,8 +82,20 @@ _Avoid_: env, scope
 
 **Abstention**:
 A scorer declining to judge a unit it has nothing to say about. Recorded as nothing —
-never a zero or a null Score.
-_Avoid_: skip, null result
+never a zero or a null Score. A [[Roll-up scorer]] abstains only when **every** member of its
+population abstains; it never reports an empty population as healthy. "All the calls were to
+known tools" is not true of a session that made no calls — it is unanswered, and a Verdict
+that passes without having checked anything is worse than no Verdict at all.
+_Avoid_: skip, null result, vacuous truth
+
+**Roll-up scorer**:
+A session-level scorer that re-derives a step- or trajectory-level concept over the whole
+session — `all_trajectories_ended_cleanly` beside `ended_cleanly`. Both express one shared
+predicate, invoked at two cardinalities, so the two can never disagree. It exists because an
+[[Aggregate]] already publishes the same number but **cannot gate**: only a Score carries a
+[[Gate]]. Distinct from an Aggregate — this is a scorer that emits, that one is a summary of
+what was emitted.
+_Avoid_: aggregate scorer, summary scorer
 
 **ScoreRecord**:
 One emitted Score paired with the unit it judges — `{ unit_id, level, score }`. The
@@ -83,9 +109,13 @@ re-raises instead.
 _Avoid_: failure, exception score
 
 **Positive polarity**:
-The convention that a boolean Score's `value=True` means the check *passed* (the good
-outcome). Every built-in scorer is named for its healthy state — `no_tool_errors`,
-`no_duplicate_calls`, `known_tool`, `arg_validity`.
+The convention that **high is healthy**, at every score kind. A boolean's `value=True` means
+the check *passed*; a numeric's `1.0` is perfect health and `0.0` total failure. Every scorer
+is named for its healthy state — `no_tool_errors`, `known_tool`, `tool_success_rate` — so a
+"rate of bad things" is always renamed to its healthy inverse rather than shipped as-is.
+The payoff is that every number in a Report points the same way: a reader, an [[Aggregate]],
+and a [[Comparison]] can all read "went down" as "got worse" without consulting per-scorer
+metadata.
 
 **Redundant call**:
 A `tool_call` that repeats an identical `(tool, args)` call that already **succeeded**
@@ -114,13 +144,18 @@ runs. Operates purely on Report files the user supplies; stores nothing.
 _Avoid_: regression check, comparison run, history
 
 **Report**:
-The stateless output of a run — the scorers that ran, the per-unit ScoreRecords, session
-and per-trajectory Aggregates, and any ErrorRecords. Built by `build_report(session,
-records)`; serialized to JSON and to a printed summary.
+The stateless output of a run — the per-unit ScoreRecords, session and per-trajectory
+Aggregates, any ErrorRecords, and the scorers that ran, each named with its [[Level]] and
+[[Effect]] rather than by name alone. A Report explains itself: everything needed to read a
+verdict — its gate, its scope, whether it was deterministic — is in the file, because
+[[Comparison]] consumes report files with no scorer code loaded.
 _Avoid_: result, output
 
 **Aggregate**:
-A roll-up of one scorer's Scores within a scope (a trajectory, or the whole session),
+A summary of one scorer's Scores within a scope (a trajectory, or the whole session),
 shaped by score kind — `pass_rate` for boolean, `mean`/`min`/`max` for numeric, value
-`counts` for categorical.
-_Avoid_: summary stat, rollup
+`counts` for categorical. Reported, never gating. Carries whether it is **deterministic** —
+false once any contributing Score came from a `model` scorer, so a [[Comparison]] can tell a
+real regression from a judge changing its mind.
+_Avoid_: summary stat, rollup (reserved for [[Roll-up scorer]], which is a scorer, not a
+summary)

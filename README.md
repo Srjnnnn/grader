@@ -82,9 +82,18 @@ couldn't score this":
 
 | Code | Meaning |
 |------|---------|
-| `0`  | Clean run — every boolean verdict passed. |
-| `1`  | Ran fine, but at least one verdict **failed** (look at your agent). |
+| `0`  | Clean run — every verdict passed. |
+| `1`  | Ran fine, but at least one **`pure`** verdict **failed** (look at your agent). |
 | `2`  | Could **not score cleanly** — invalid/missing trace, or a scorer crashed (fix your grader/trace). |
+| `3`  | Only **`model`** verdicts failed — a judge's opinion, which a rerun could reverse. |
+
+Precedence is `2 > 1 > 3`. `3` exists so a non-reproducible verdict never masquerades as a
+reproducible defect; gate on it explicitly when you're ready to trust a judge:
+
+```bash
+grader run trace.json; code=$?
+[ $code -eq 1 ] || [ $code -eq 3 ] && echo "quality gate failed"
+```
 
 A single run gives you **absolute** gates ("zero tool errors", "pass-rate must be 100%").
 Catching a *regression* — "this PR made the agent worse than before" — means comparing two
@@ -156,8 +165,12 @@ stay silent on it (see below).
 
 ## Built-in scorers
 
-All first-cut scorers are step/tool-level, boolean, and **positive-polarity**
-(`value=true` means the check *passed*). They score `tool_call` steps only.
+Every scorer is **positive-polarity**: high is healthy. `value=true` means the check
+*passed*, and a numeric `1.0` is perfect health — so a "rate of bad things" is always named
+as its healthy inverse (`tool_success_rate`, never `tool_error_rate`). The payoff is that
+every number in a report points the same way.
+
+**Step/tool level** — one verdict per `tool_call` step:
 
 | Scorer | `true` when… | Abstains when… |
 |--------|--------------|----------------|
@@ -166,8 +179,37 @@ All first-cut scorers are step/tool-level, boolean, and **positive-polarity**
 | `arg_validity` | the args satisfy the tool's declared spec — no missing required param, no undeclared param, no type mismatch (`true` booleans do **not** satisfy `number`) | no tools declared, or the tool isn't declared |
 | `known_tool` | the called tool is in the session's declared tool set | no tools declared |
 
+**Trajectory level** — one verdict per path, seeing the ordered sequence:
+
+| Scorer | Emits | Abstains when… |
+|--------|-------|----------------|
+| `ended_cleanly` | `true` when the path's **last** `tool_call` did not error | the trajectory made no tool calls |
+| `terminal_step_kind` | the `kind` of the final step, as a **measurement** — whether trailing off in a `tool_call` rather than concluding with a `message` is a problem depends on the agent, so it states the shape and lets you judge | the trajectory is empty |
+
+**Session level** — one verdict for the whole run. These are **roll-ups**: each shares its
+predicate with a lower-level sibling, so they can never disagree. They exist because
+aggregates report the same numbers but **cannot gate** — only a score can fail a build.
+
+| Scorer | Emits | Abstains when… |
+|--------|-------|----------------|
+| `all_trajectories_ended_cleanly` | `true` when every trajectory that made a call ended on a successful one; names the offenders | no trajectory made a tool call |
+| `all_tools_known` | `true` when no call anywhere invented a tool; names the undeclared ones | no tools declared, **or no call was made** |
+| `tool_success_rate` | numeric — the fraction of the session's calls that succeeded, gated at `1.0` | no call was made (`0/0`, not `0.0`) |
+
 "Abstain" means the scorer emits **nothing** for that unit — never a `false` or a zero — so
-a trace that declares no tools gets no spurious failures.
+a trace that declares no tools gets no spurious failures. Note what the session roll-ups
+refuse to do: **"all calls were known" is never reported as `true` for a session that made no
+calls.** A verdict that passes without having checked anything is worse than no verdict, so
+they stay silent instead.
+
+### Verdicts and measurements
+
+A score that carries a gate (`fails_below`) is a **verdict** and can fail a build; one
+without is a **measurement**, reported but never enforced. The gate always reads
+`value < fails_below`, with a boolean as the two-point case (`true` is 1.0), so
+`fails_below: 1.0` on a boolean means "`false` fails". Booleans gate by default — a forgotten
+gate still fails safe — while numerics and categoricals do not, and a categorical can never
+gate at all.
 
 ---
 
@@ -179,15 +221,20 @@ roll-ups:
 ```jsonc
 {
   "session_id": "sess-restaurant",
-  "scorers": ["no_tool_errors", "no_duplicate_calls", "arg_validity", "known_tool"],
+  "scorers": [
+    { "name": "no_tool_errors", "level": "step", "effect": "pure" }
+    // …each scorer that ran, with its level and effect
+  ],
   "scores": [
     {
       "unit_id": "step-book",
       "level": "step",
+      "scorer_name": "no_tool_errors",
       "score": {
         "name": "no_tool_errors",
         "value": false,
         "kind": "boolean",
+        "fails_below": 1.0,
         "rationale": "no availability at requested time",
         "metadata": {}
       }
@@ -195,12 +242,19 @@ roll-ups:
     // …one entry per (unit, verdict)
   ],
   "aggregates": {
-    "session":      { "no_tool_errors": { "kind": "boolean", "passed": 1, "total": 2, "pass_rate": 0.5 } },
-    "trajectories": { "traj-book": { "no_tool_errors": { "kind": "boolean", "passed": 1, "total": 2, "pass_rate": 0.5 } } }
+    "session":      { "no_tool_errors": { "kind": "boolean", "deterministic": true, "passed": 1, "total": 2, "pass_rate": 0.5 } },
+    "trajectories": { "traj-book": { "no_tool_errors": { "kind": "boolean", "deterministic": true, "passed": 1, "total": 2, "pass_rate": 0.5 } } }
   },
   "errors": []
 }
 ```
+
+A report **explains itself**: everything needed to read a verdict — its gate, its scope,
+whether it was reproducible — is in the file. That's deliberate, because `grader diff` will
+compare report files with no scorer code loaded. `scorer_name` on each score is what lets the
+report attribute a verdict back to its scorer (a scorer may emit several differently-named
+scores, so the score's own `name` can't), and `deterministic` is `false` on any aggregate a
+`model` scorer contributed to.
 
 **Aggregates** roll up one scorer's scores within a scope (each trajectory, and the whole
 session), shaped by score kind:

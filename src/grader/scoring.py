@@ -14,24 +14,59 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from grader.trace import Session
 
 Level = Literal["session", "trajectory", "step"]
 ScoreKind = Literal["numeric", "boolean", "categorical"]
+Effect = Literal["pure", "model"]
 
 
 class Score(BaseModel):
-    """A single verdict a scorer emits about a unit."""
+    """A single judgement a scorer emits about a unit.
+
+    A Score carrying a gate (``fails_below``) is a **Verdict** and can fail a build; one
+    without is a **Measurement** and is only reported. The gate always reads ``value <
+    threshold`` — see ADR-0009 — which works uniformly because health points one way:
+    1.0 is perfect, 0.0 is total failure.
+
+    A boolean is the two-point case of that rule (``True`` is 1.0, ``False`` is 0.0), so it
+    **defaults to gating at 1.0** — i.e. ``False`` fails. Numerics and categoricals default
+    to no gate; a categorical has no position on the line and so can never gate at all.
+    Booleans default to gating because the two mistakes are not symmetric: a Measurement
+    that accidentally fails a build is loud, while a Verdict that silently never gates hides
+    regressions behind a green run.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     name: str
     value: Any
     kind: ScoreKind
+    fails_below: float | None = None
     rationale: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def failed(self) -> bool:
+        """Whether this Score is a Verdict that fell below its gate.
+
+        A Measurement never fails. A boolean coerces to the two-point case, so a gate of
+        1.0 makes ``False`` fail and ``True`` pass.
+        """
+        if self.fails_below is None:
+            return False
+        return float(self.value) < self.fails_below
+
+    @model_validator(mode="after")
+    def _default_gate(self) -> "Score":
+        """Give booleans the default gate, distinguishing "omitted" from explicit ``None``."""
+        if self.kind == "categorical" and self.fails_below is not None:
+            raise ValueError("a categorical Score cannot carry a gate")
+        if self.kind == "boolean" and "fails_below" not in self.model_fields_set:
+            self.fails_below = 1.0
+        return self
 
 
 class ScoringContext(BaseModel):
@@ -45,12 +80,18 @@ class ScoringContext(BaseModel):
 
 
 class ScoreRecord(BaseModel):
-    """One emitted Score paired with the unit it judges."""
+    """One emitted Score paired with the unit it judges, and the scorer that judged it.
+
+    ``scorer_name`` is what lets the report attribute a Score back to its scorer — the Score's
+    own ``name`` cannot, because one scorer may emit several differently-named Scores. It
+    mirrors :class:`ErrorRecord`, which has always carried the same field.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     unit_id: str
     level: Level
+    scorer_name: str
     score: Score
 
 
@@ -68,12 +109,23 @@ class ErrorRecord(BaseModel):
 _registry: dict[str, Any] = {}
 
 
-def scorer(*, level: Level, kind: str | None = None, name: str | None = None):
+def scorer(
+    *,
+    level: Level,
+    kind: str | None = None,
+    name: str | None = None,
+    effect: Effect = "pure",
+):
     """Mark a callable as a scorer at ``level`` and register it in the catalog.
 
     The scorer's registry name (``name`` or the function name) is its identity; registering
     two different scorers under one name raises here, at decoration time, rather than
     silently shadowing.
+
+    ``effect`` declares whether the scorer may reach outside the process: ``pure`` (the
+    default) is deterministic and does no I/O, ``model`` may call a model. Purity is the
+    default so that admitting non-determinism is always deliberate — a run over ``pure``
+    scorers alone is a pure function with byte-identical output (ADR-0007).
     """
 
     def decorate(fn):
@@ -83,6 +135,7 @@ def scorer(*, level: Level, kind: str | None = None, name: str | None = None):
         fn.level = level
         fn.kind = kind
         fn.scorer_name = scorer_name
+        fn.effect = effect
         _registry[scorer_name] = fn
         return fn
 
@@ -158,5 +211,8 @@ def _invoke(
         return []
     scores = result if isinstance(result, list) else [result]
     return [
-        ScoreRecord(unit_id=unit_id, level=level, score=score) for score in scores
+        ScoreRecord(
+            unit_id=unit_id, level=level, scorer_name=sc.scorer_name, score=score
+        )
+        for score in scores
     ]
