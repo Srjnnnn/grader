@@ -184,7 +184,19 @@ every number in a report points the same way.
 | Scorer | Emits | Abstains when… |
 |--------|-------|----------------|
 | `ended_cleanly` | `true` when the path's **last** `tool_call` did not error | the trajectory made no tool calls |
+| `no_redundant_calls` | `true` when no call re-asked a question an earlier **successful** call already answered | the trajectory made no tool calls |
+| `no_looping` | `true` when the path does not run the same **block of ≥2 calls** twice in a row (A→B→A→B) | fewer than 4 tool calls — too short to contain an adjacent repeat |
+| `bounded_retries` | `true` when no `(tool, args)` was attempted **3+** times while never succeeding | the trajectory made no tool calls |
 | `terminal_step_kind` | the `kind` of the final step, as a **measurement** — whether trailing off in a `tool_call` rather than concluding with a `message` is a problem depends on the agent, so it states the shape and lets you judge | the trajectory is empty |
+
+The three path checks divide the ways a path repeats itself, and deliberately don't overlap:
+a repeated **successful** call is redundancy, a repeated **failing** call is a retry storm,
+and a repeated **block** is a loop. `no_looping` ignores single-call repeats precisely because
+the other two own them.
+
+Both thresholds are fixed constants (`MIN_CYCLE = 2`, `MAX_ATTEMPTS = 3`) rather than
+parameters — scorers are registered callables, so there is nowhere to put a knob without a
+decision about parameterised scorers.
 
 **Session level** — one verdict for the whole run. These are **roll-ups**: each shares its
 predicate with a lower-level sibling, so they can never disagree. They exist because
