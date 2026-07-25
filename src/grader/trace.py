@@ -9,7 +9,10 @@ touching the container types. The first cut carries three kinds: ``tool_call``,
 
 IDs are optional when hand-authoring; any that are omitted get assigned positionally
 (``traj-0``, ``step-0.2``) after parse, so every unit has a stable identity for scorers
-and duplicate-detection without forcing verbose fixtures.
+and duplicate-detection without forcing verbose fixtures. They are typed ``str`` rather than
+``str | None`` because that assignment makes them total: after validation every unit *has* an
+id, and the type should say so rather than pushing a null check onto every reader. An omitted
+id arrives as ``""`` and is filled in below.
 
 Unknown fields are rejected (``extra="forbid"``) so a malformed trace fails loudly at the
 boundary rather than silently dropping data.
@@ -35,7 +38,7 @@ class ToolCallStep(_Base):
     """
 
     kind: Literal["tool_call"] = "tool_call"
-    id: str | None = None
+    id: str = ""
     tool: str
     args: dict[str, Any] = Field(default_factory=dict)
     output: Any | None = None
@@ -51,7 +54,7 @@ class MessageStep(_Base):
     """A natural-language message emitted during the run."""
 
     kind: Literal["message"] = "message"
-    id: str | None = None
+    id: str = ""
     role: Literal["user", "assistant", "system", "tool"]
     content: str
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -61,7 +64,7 @@ class ReasoningStep(_Base):
     """An internal reasoning / thinking step."""
 
     kind: Literal["reasoning"] = "reasoning"
-    id: str | None = None
+    id: str = ""
     content: str
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -90,7 +93,7 @@ class ToolSpec(_Base):
 class Trajectory(_Base):
     """The ordered path of steps taken to pursue one goal."""
 
-    id: str | None = None
+    id: str = ""
     goal: str | None = None
     steps: list[Step] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -99,7 +102,7 @@ class Trajectory(_Base):
 class Session(_Base):
     """A whole interaction, holding one or more trajectories."""
 
-    id: str | None = None
+    id: str = ""
     input: str | None = None
     tools: list[ToolSpec] = Field(default_factory=list)
     trajectories: list[Trajectory] = Field(default_factory=list)
@@ -108,13 +111,13 @@ class Session(_Base):
     @model_validator(mode="after")
     def _assign_ids(self) -> "Session":
         """Fill any omitted IDs positionally so every unit is addressable."""
-        if self.id is None:
+        if not self.id:
             self.id = "session"
         for ti, traj in enumerate(self.trajectories):
-            if traj.id is None:
+            if not traj.id:
                 traj.id = f"traj-{ti}"
             for si, step in enumerate(traj.steps):
-                if step.id is None:
+                if not step.id:
                     step.id = f"step-{ti}.{si}"
         return self
 

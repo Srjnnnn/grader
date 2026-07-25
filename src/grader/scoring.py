@@ -163,12 +163,31 @@ def run(
     records: list[ScoreRecord | ErrorRecord] = []
     for unit, unit_id, level, ctx in _walk(session):
         for sc in scorers:
-            if sc.level != level:
-                continue
-            if level == "step" and sc.kind is not None and unit.kind != sc.kind:
-                continue
-            records += _invoke(sc, unit, unit_id, level, ctx, strict=strict)
+            if applies_to(sc, unit, level):
+                records += _invoke(sc, unit, unit_id, level, ctx, strict=strict)
     return records
+
+
+def applies_to(sc, unit, level: Level) -> bool:
+    """Whether ``sc`` is offered ``unit`` — its level matches, and its step kind if it has one."""
+    if sc.level != level:
+        return False
+    return not (level == "step" and sc.kind is not None and unit.kind != sc.kind)
+
+
+def eligibility(session: Session, scorers) -> dict[str, int]:
+    """How many units each scorer was *offered*, whether or not it judged them.
+
+    The denominator of coverage. It cannot be recovered from the record stream — a scorer
+    that abstained everywhere leaves no trace there — so it is counted from the tree, using
+    the same :func:`applies_to` filter the harness runs on.
+    """
+    counts = {sc.scorer_name: 0 for sc in scorers}
+    for unit, _, level, _ in _walk(session):
+        for sc in scorers:
+            if applies_to(sc, unit, level):
+                counts[sc.scorer_name] += 1
+    return counts
 
 
 def _walk(session: Session):

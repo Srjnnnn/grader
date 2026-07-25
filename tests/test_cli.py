@@ -170,3 +170,36 @@ def test_a_crash_outranks_a_failing_judge(capsys) -> None:
         ]
     )
     assert code == 2
+
+
+# --- Ticket #15: coverage is reported always, enforced only on request ---
+
+
+def test_require_coverage_turns_a_silent_scorer_into_a_failure(capsys) -> None:
+    """Opt-in: "I asked for this check, and it never ran" is a grader/trace problem (2)."""
+    code = main(
+        [
+            "run",
+            str(FIXTURES / "restaurant_booking.json"),
+            "--scorer",
+            "known_tool",  # abstains: the fixture declares no tools
+            "--require-coverage",
+        ]
+    )
+    assert code == 2
+
+
+def test_coverage_is_reported_without_being_enforced(capsys) -> None:
+    """Default behaviour is unchanged — the same run still exits 0, but now says why."""
+    code = main(
+        [
+            "run",
+            str(FIXTURES / "restaurant_booking.json"),
+            "--scorer",
+            "known_tool",
+            "--json",
+        ]
+    )
+    (info,) = json.loads(capsys.readouterr().out)["scorers"]
+    assert (info["eligible"], info["judged"]) == (2, 0)
+    assert code == 0

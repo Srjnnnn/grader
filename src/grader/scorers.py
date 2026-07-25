@@ -9,6 +9,7 @@ trajectory- and session-level sets grow here in later tickets.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from grader.scoring import Score, scorer
@@ -45,6 +46,23 @@ def no_tool_errors(step, ctx) -> Score:
     )
 
 
+def _is_redundant(trajectory, index: int) -> bool:
+    """Whether the call at ``index`` repeats an earlier *successful* identical call.
+
+    The shared predicate behind both ``no_duplicate_calls`` and its trajectory-level roll-up
+    (ADR-0010). Repeating a call that *errored* is a legitimate Retry, not a Redundant call —
+    the earlier attempt produced no answer.
+    """
+    step = trajectory.steps[index]
+    return any(
+        prior.kind == "tool_call"
+        and prior.error is None
+        and prior.tool == step.tool
+        and prior.args == step.args
+        for prior in trajectory.steps[:index]
+    )
+
+
 @scorer(level="step", kind="tool_call")
 def no_duplicate_calls(step, ctx) -> Score:
     """Fail when this call redundantly repeats an earlier *successful* identical call.
@@ -53,14 +71,7 @@ def no_duplicate_calls(step, ctx) -> Score:
     trajectory — the answer was already obtained. Repeating a call that *errored* is a
     legitimate retry and passes.
     """
-    earlier = ctx.trajectory.steps[: ctx.index]
-    redundant = any(
-        prior.kind == "tool_call"
-        and prior.error is None
-        and prior.tool == step.tool
-        and prior.args == step.args
-        for prior in earlier
-    )
+    redundant = _is_redundant(ctx.trajectory, ctx.index)
     return Score(
         name="no_duplicate_calls",
         value=not redundant,
@@ -180,6 +191,124 @@ def ended_cleanly(trajectory, ctx):
     )
 
 
+#: The shortest block whose immediate repetition counts as a loop. A block of one is a
+#: repeated single call, which ``no_redundant_calls`` and ``bounded_retries`` already own.
+MIN_CYCLE = 2
+
+
+def _call_signatures(trajectory) -> list[tuple]:
+    """Each tool call in the path as a comparable ``(tool, args)`` signature."""
+    return [
+        (s.tool, json.dumps(s.args, sort_keys=True))
+        for s in trajectory.steps
+        if s.kind == "tool_call"
+    ]
+
+
+def _repeated_block(signatures: list[tuple]) -> list[tuple] | None:
+    """The first block of ≥ ``MIN_CYCLE`` calls that is immediately repeated, if any.
+
+    Deliberately narrow, because a reference-free loop check has no idea what the agent was
+    trying to do: only an *adjacent* repeat counts. Coming back to a tool later is revisiting,
+    which is often how a correct path looks; running the same block of calls twice in a row is
+    an agent going round in circles regardless of the goal.
+    """
+    for size in range(MIN_CYCLE, len(signatures) // 2 + 1):
+        for start in range(len(signatures) - 2 * size + 1):
+            block = signatures[start : start + size]
+            if block == signatures[start + size : start + 2 * size]:
+                return block
+    return None
+
+
+#: How many failed attempts at the identical call constitute a storm. Fixed rather than a
+#: parameter: scorers are registered callables (ADR-0001), so there is nowhere to put a knob
+#: without a decision about parameterised scorers. Three is the first count that cannot be
+#: read as ordinary perseverance — one retry is normal, two is unlucky.
+MAX_ATTEMPTS = 3
+
+
+@scorer(level="trajectory")
+def bounded_retries(trajectory, ctx):
+    """Pass when no call was attempted ``MAX_ATTEMPTS`` times while never succeeding.
+
+    Retrying an errored call is legitimate (see Retry in ``CONTEXT.md``) — this judges the
+    point at which it stops being legitimate. A signature that eventually succeeded is never
+    a storm, however many attempts it took: the retries bought an answer. Abstains when the
+    trajectory made no tool calls.
+    """
+    calls = [s for s in trajectory.steps if s.kind == "tool_call"]
+    if not calls:
+        return None
+
+    attempts: dict[tuple, int] = {}
+    succeeded: set[tuple] = set()
+    for call in calls:
+        signature = (call.tool, json.dumps(call.args, sort_keys=True))
+        attempts[signature] = attempts.get(signature, 0) + 1
+        if not call.failed:
+            succeeded.add(signature)
+
+    storms = sorted(
+        signature[0]
+        for signature, count in attempts.items()
+        if count >= MAX_ATTEMPTS and signature not in succeeded
+    )
+    return Score(
+        name="bounded_retries",
+        value=not storms,
+        kind="boolean",
+        rationale=(
+            f"retried without success: {', '.join(storms)}" if storms else None
+        ),
+    )
+
+
+@scorer(level="trajectory")
+def no_looping(trajectory, ctx):
+    """Pass when the path does not run the same block of calls twice in a row.
+
+    Abstains below ``2 * MIN_CYCLE`` tool calls: a path that short cannot contain an adjacent
+    repeat, so there is nothing to judge rather than nothing wrong.
+    """
+    signatures = _call_signatures(trajectory)
+    if len(signatures) < 2 * MIN_CYCLE:
+        return None
+    block = _repeated_block(signatures)
+    return Score(
+        name="no_looping",
+        value=block is None,
+        kind="boolean",
+        rationale=(
+            None
+            if block is None
+            else f"repeated block: {' -> '.join(tool for tool, _ in block)}"
+        ),
+    )
+
+
+@scorer(level="trajectory")
+def no_redundant_calls(trajectory, ctx):
+    """Pass when no call in the path re-asked a question an earlier call already answered.
+
+    The trajectory-level roll-up of :func:`no_duplicate_calls`, sharing its predicate. Judges
+    the path as a whole rather than each call in isolation. Abstains when the trajectory made
+    no tool calls.
+    """
+    indexes = [i for i, s in enumerate(trajectory.steps) if s.kind == "tool_call"]
+    if not indexes:
+        return None
+    repeats = sorted(
+        {trajectory.steps[i].tool for i in indexes if _is_redundant(trajectory, i)}
+    )
+    return Score(
+        name="no_redundant_calls",
+        value=not repeats,
+        kind="boolean",
+        rationale=f"re-asked: {', '.join(repeats)}" if repeats else None,
+    )
+
+
 # --- Session-level roll-ups (ticket #14): gateable whole-session verdicts (ADR-0010) ---
 
 
@@ -277,6 +406,9 @@ BUILTINS = [
     known_tool,
     ended_cleanly,
     terminal_step_kind,
+    no_redundant_calls,
+    no_looping,
+    bounded_retries,
     all_trajectories_ended_cleanly,
     all_tools_known,
     tool_success_rate,
