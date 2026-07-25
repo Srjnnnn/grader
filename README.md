@@ -214,6 +214,32 @@ refuse to do: **"all calls were known" is never reported as `true` for a session
 calls.** A verdict that passes without having checked anything is worse than no verdict, so
 they stay silent instead.
 
+### Coverage — "nothing was checked" vs "everything passed"
+
+Abstention is recorded as nothing, so a scorer that stays quiet everywhere leaves a report
+that looks exactly like a clean one. Every report therefore carries **coverage** per scorer —
+how many units it was *offered* against how many it judged:
+
+```jsonc
+{ "name": "known_tool", "level": "step", "effect": "pure", "eligible": 2, "judged": 0 }
+```
+
+Silent scorers are called out in the summary:
+
+```
+Not evaluated:
+  known_tool: judged 0 of 2 eligible unit(s)
+```
+
+This is **reported always, enforced only on request**. A silent scorer isn't necessarily
+wrong — `known_tool` is *correctly* silent on a trace that declares no tools — and grader
+can't tell "doesn't apply here" from "should have run and didn't". When you know a check must
+run, say so:
+
+```bash
+grader run trace.json --require-coverage   # exit 2 if any selected scorer judged nothing
+```
+
 ### Verdicts and measurements
 
 A score that carries a gate (`fails_below`) is a **verdict** and can fail a build; one

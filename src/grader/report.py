@@ -15,7 +15,14 @@ from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from grader.scoring import Effect, ErrorRecord, Level, Score, ScoreRecord
+from grader.scoring import (
+    Effect,
+    ErrorRecord,
+    Level,
+    Score,
+    ScoreRecord,
+    eligibility,
+)
 from grader.trace import Session
 
 
@@ -79,6 +86,18 @@ class ScorerInfo(_Base):
     name: str
     level: Level
     effect: Effect
+    eligible: int = 0
+    judged: int = 0
+
+    @property
+    def silent(self) -> bool:
+        """Whether the scorer was offered units and judged none of them.
+
+        A silent scorer is why "no failures" and "nothing checked" look identical in a
+        report: abstention is recorded as nothing, so without this the two are
+        indistinguishable and a green run can mean the trace was never examined.
+        """
+        return self.eligible > 0 and self.judged == 0
 
 
 class Report(_Base):
@@ -169,6 +188,12 @@ def format_summary(report: Report) -> str:
     ]
     for traj_id, aggs in report.aggregates.trajectories.items():
         lines += ["", *_format_scope(f"Trajectory {traj_id}", aggs)]
+    silent = [s for s in report.scorers if s.silent]
+    if silent:
+        lines += ["", "Not evaluated:"]
+        lines += [
+            f"  {s.name}: judged 0 of {s.eligible} eligible unit(s)" for s in silent
+        ]
     if report.errors:
         lines += ["", "Errors:"]
         lines += [
@@ -200,6 +225,11 @@ def build_report(session: Session, records, scorers) -> Report:
             per_traj[traj_id].append(record)
 
     effects = {s.scorer_name: s.effect for s in scorers}
+    eligible = eligibility(session, scorers)
+    judged = {
+        name: len({r.unit_id for r in scores if r.scorer_name == name})
+        for name in effects
+    }
     aggregates = Aggregates(
         session=_aggregate_group(scores, effects),
         trajectories={
@@ -209,7 +239,13 @@ def build_report(session: Session, records, scorers) -> Report:
     return Report(
         session_id=session.id,
         scorers=[
-            ScorerInfo(name=s.scorer_name, level=s.level, effect=s.effect)
+            ScorerInfo(
+                name=s.scorer_name,
+                level=s.level,
+                effect=s.effect,
+                eligible=eligible[s.scorer_name],
+                judged=judged[s.scorer_name],
+            )
             for s in scorers
         ],
         scores=scores,

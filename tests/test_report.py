@@ -130,3 +130,32 @@ def test_aggregates_from_a_model_scorer_are_marked_non_deterministic() -> None:
     report = build_report(session, run(session, scorers), scorers)
     assert report.aggregates.session["no_tool_errors"].deterministic is True
     assert report.aggregates.session["report_judge"].deterministic is False
+
+
+# --- Ticket #15: coverage — "nothing was checked" is not "everything passed" ---
+
+
+@scorer(level="step", kind="tool_call")
+def always_abstains(step, ctx):
+    """Eligible everywhere, silent everywhere — the shape that fakes a green run."""
+    return None
+
+
+def test_scorer_info_reports_how_much_it_actually_judged() -> None:
+    """Eligibility comes from the trace; judging comes from the scorer. Both are needed."""
+    session = load_session(FIXTURES / "restaurant_booking.json")
+    scorers = [no_tool_errors, always_abstains]
+    report = build_report(session, run(session, scorers), scorers)
+    coverage = {s.name: (s.eligible, s.judged) for s in report.scorers}
+    assert coverage["no_tool_errors"] == (2, 2)  # two tool calls, both judged
+    assert coverage["always_abstains"] == (2, 0)  # offered the same two, judged neither
+
+
+def test_summary_names_the_scorers_that_judged_nothing() -> None:
+    """A silent scorer must be visible in the summary, or the run reads as fully checked."""
+    session = load_session(FIXTURES / "restaurant_booking.json")
+    scorers = [no_tool_errors, always_abstains]
+    report = build_report(session, run(session, scorers), scorers)
+    text = format_summary(report)
+    assert "always_abstains" in text
+    assert "no_tool_errors" in text

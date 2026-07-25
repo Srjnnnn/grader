@@ -88,6 +88,21 @@ known tools" is not true of a session that made no calls — it is unanswered, a
 that passes without having checked anything is worse than no Verdict at all.
 _Avoid_: skip, null result, vacuous truth
 
+**Coverage**:
+How much of what a scorer was *offered* it actually judged — the units matching its level
+(and step kind) against the units it emitted a Score for. The counterweight to
+[[Abstention]]: because abstaining is recorded as nothing, a run where every scorer stayed
+quiet is otherwise indistinguishable from one where every check passed. Coverage is always
+reported; enforcing it is a separate, opt-in act.
+_Avoid_: completeness, applicability
+
+**Silent scorer**:
+A scorer that was offered units and judged none of them. Not an error — `known_tool` is
+correctly silent on a trace that declares no tools — but never something to read as health.
+A [[Report]] naming its silent scorers is what makes "nothing was checked" legible next to
+"everything passed".
+_Avoid_: empty scorer, unused scorer
+
 **Roll-up scorer**:
 A session-level scorer that re-derives a step- or trajectory-level concept over the whole
 session — `all_trajectories_ended_cleanly` beside `ended_cleanly`. Both express one shared

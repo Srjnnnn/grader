@@ -4,7 +4,8 @@
 default), and reports. It prints a readable summary by default, the JSON report with
 ``--json``, and writes the JSON to a file with ``-o``. Exit codes are layered (see
 ``docs/adr/0005`` and ``docs/adr/0011``): ``0`` clean, ``1`` a ``pure`` verdict failed,
-``2`` the trace could not be scored, ``3`` only a ``model`` verdict failed.
+``2`` the trace could not be scored, ``3`` only a ``model`` verdict failed. ``--require-coverage``
+additionally makes a scorer that judged nothing a ``2`` (``docs/adr/0012``).
 
 Importing this module registers the built-in scorers so the catalog is populated.
 """
@@ -36,7 +37,7 @@ def _select_scorers(names: list[str]):
     return chosen
 
 
-def _exit_code(report: Report) -> int:
+def _exit_code(report: Report, *, require_coverage: bool = False) -> int:
     """0 clean, 1 a `pure` verdict failed, 2 a scorer crashed, 3 only a judge failed.
 
     Gating follows each Score's own gate rather than its kind (ADR-0009), so a numeric
@@ -47,6 +48,10 @@ def _exit_code(report: Report) -> int:
     exit code stop being a function of the trace.
     """
     if report.errors:
+        return 2
+    if require_coverage and any(s.silent for s in report.scorers):
+        # A check you asked for that never ran is a grader/trace problem, not a clean pass —
+        # the same family as code 2, so it reuses it rather than adding a code.
         return 2
     effects = {s.name: s.effect for s in report.scorers}
     failed = [r for r in report.scores if r.score.failed]
@@ -77,7 +82,7 @@ def _run(args) -> int:
     if args.output:
         Path(args.output).write_text(payload + "\n", encoding="utf-8")
     print(payload if args.json else format_summary(report))
-    return _exit_code(report)
+    return _exit_code(report, require_coverage=args.require_coverage)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -107,6 +112,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     run_p.add_argument(
         "-o", "--output", metavar="PATH", help="write the JSON report to a file"
+    )
+    run_p.add_argument(
+        "--require-coverage",
+        action="store_true",
+        help="exit 2 if any selected scorer judged nothing it was offered",
     )
     run_p.set_defaults(func=_run)
 
