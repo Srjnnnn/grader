@@ -96,14 +96,14 @@ def to_session(
                 steps.append(step)
         elif mtype == "tool":
             call_id = _field(msg, "tool_call_id")
-            step = pending.get(call_id)
-            if step is None:
+            call_step = pending.get(call_id)
+            if call_step is None:
                 # A result with no matching call — keep it as a message, lose nothing.
                 steps.append({"kind": "message", "role": "tool", "content": content})
             elif _field(msg, "status", "success") == "error":
-                step["error"] = content
+                call_step["error"] = content
             else:
-                step["output"] = content
+                call_step["output"] = content
 
     session: dict = {"trajectories": [{"steps": steps}]}
     if session_id is not None:
