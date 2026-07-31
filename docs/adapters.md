@@ -167,10 +167,16 @@ and an adapter hitting that today will invent an answer. The gap is known, not o
 
 ## Conformance status
 
-The LangGraph adapter **predates this contract and does not yet conform**. Open items:
+The LangGraph adapter **predates this contract and does not yet fully conform**. Open items:
 
 - `_text()` drops every non-text content block, including thinking blocks, silently — and the
   adapter never emits a `reasoning` step at all
 - `usage`, `additional_kwargs` and `response_metadata` are dropped undeclared
 - provider `tool_call_id`s are used as `id`, so one trace carries mixed id schemes
-- an unmatched `tool_call` stays `pending` and scores as a clean call
+
+Closed:
+
+- ~~an unmatched `tool_call` stays `pending` and scores as a clean call~~ — fixed. Any call the
+  capture never resolved is recorded as `NO_RESULT_ERROR`. Tested on key *presence*, so a tool
+  that returned nothing (`output == ""`) is still a success, and calls the source gave no id
+  are caught too.

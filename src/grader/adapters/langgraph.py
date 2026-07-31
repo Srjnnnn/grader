@@ -14,6 +14,9 @@ Message mapping
 - ``ToolMessage``   -> fills the matching ``tool_call``'s ``output`` (or ``error`` when its
   ``status`` is ``"error"``), keyed by ``tool_call_id``
 
+A ``tool_call`` that no ``ToolMessage`` ever resolves is recorded as an error
+(:data:`NO_RESULT_ERROR`) rather than left to score as a clean call — see ADR-0013.
+
 Tool declarations
 -----------------
 Pass your tools' JSON schemas (OpenAI-function form) so the trace's ``tools`` block is
@@ -27,6 +30,16 @@ LangChain tool objects::
 from __future__ import annotations
 
 from typing import Any
+
+#: Recorded as a call's ``error`` when the capture holds no result for it at all.
+#:
+#: ``ToolCallStep.failed`` is ``error is not None``, so a call left with neither ``output``
+#: nor ``error`` would score as a clean one — a truncated capture, or an agent killed
+#: mid-call, would pass ``no_tool_errors`` and report ``ended_cleanly``. Per ADR-0013 an
+#: absent result is an error rather than a pass: an evaluator that calls a crashed run clean
+#: is worse than one that overstates a failure. The wording says *unknown* out loud, because
+#: that is the honest reading — the canonical schema has no third state to put it in.
+NO_RESULT_ERROR = "no result recorded for this call (capture incomplete or truncated)"
 
 
 def _field(msg: Any, key: str, default: Any = None) -> Any:
@@ -104,6 +117,14 @@ def to_session(
                 call_step["error"] = content
             else:
                 call_step["output"] = content
+
+    # Any call still carrying neither key received no result anywhere in the capture.
+    # Tested on key *presence*, not on a null value: a tool that returned nothing sets
+    # ``output`` to ``""``, which is a result. This also catches calls the source gave no
+    # id, which never enter ``pending`` and so could never have been matched.
+    for step in steps:
+        if step["kind"] == "tool_call" and "output" not in step and "error" not in step:
+            step["error"] = NO_RESULT_ERROR
 
     session: dict = {"trajectories": [{"steps": steps}]}
     if session_id is not None:
