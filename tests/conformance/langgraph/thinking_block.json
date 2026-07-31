@@ -1,0 +1,9 @@
+{
+  "_scenario": "Provider-marked reasoning content. Becomes a reasoning step, in block order.",
+  "messages": [
+    {"type": "ai", "content": [
+      {"type": "thinking", "thinking": "Paris first, then Berlin."},
+      {"type": "text", "text": "Checking the weather."}
+    ]}
+  ]
+}

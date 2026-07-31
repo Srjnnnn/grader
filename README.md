@@ -75,6 +75,25 @@ grader run capture.json --from langgraph  # a captured LangGraph run → scored
 import adapter (`grader.adapters`) first. See [`examples/`](examples/) for capturing a
 LangGraph run end to end.
 
+Every adapter obeys one **contract** ([`docs/adapters.md`](docs/adapters.md)), so a score
+means the same thing whichever adapter produced the trace — an adapter never invents tool
+declarations, never interprets a tool's payload to decide it failed, and never assigns its
+own unit ids. The report names the adapter and its version, and lists anything the adapter
+could not carry across:
+
+```
+Dropped by adapter langgraph:
+  non_text_content_block: 1
+```
+
+Drops are always reported and never fail a run on their own, on the same reasoning as
+coverage below — grader can't tell a harmless drop from one that threw away the evidence.
+When you need the guarantee, ask for it:
+
+```bash
+grader run capture.json --from langgraph --require-lossless   # exit 2 if anything was dropped
+```
+
 ### Exit codes
 
 The exit code is layered so CI can tell "the agent misbehaved" apart from "grader

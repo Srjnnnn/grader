@@ -1,0 +1,7 @@
+{
+  "_scenario": "A tool result with no matching call. Nothing may be discarded.",
+  "messages": [
+    {"type": "human", "content": "hi"},
+    {"type": "tool", "tool_call_id": "orphan-1", "content": "a result nobody asked for"}
+  ]
+}

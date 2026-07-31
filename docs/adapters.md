@@ -145,7 +145,8 @@ from an agent regression, so a forgotten bump costs a real signal.
 ## The conformance suite
 
 The suite names the scenarios; **each adapter supplies its own format's rendering of each
-one**, and the suite asserts the canonical result matches the rule.
+one** under `tests/conformance/<adapter>/<scenario>.json`, and the suite asserts the canonical
+result matches the rule. A missing capture is a conformance failure, not a skipped test.
 
 This is deliberate. A golden per-adapter fixture tests an adapter against its own past self,
 so two conformant adapters can still disagree with each other — the exact failure the contract
@@ -167,16 +168,21 @@ and an adapter hitting that today will invent an answer. The gap is known, not o
 
 ## Conformance status
 
-The LangGraph adapter **predates this contract and does not yet fully conform**. Open items:
+**LangGraph (`version: 1`) conforms.** It was retrofitted as the first conformant adapter;
+each item below was a defect the contract surfaced.
 
-- `_text()` drops every non-text content block, including thinking blocks, silently — and the
-  adapter never emits a `reasoning` step at all
-- `usage`, `additional_kwargs` and `response_metadata` are dropped undeclared
-- provider `tool_call_id`s are used as `id`, so one trace carries mixed id schemes
-
-Closed:
-
-- ~~an unmatched `tool_call` stays `pending` and scores as a clean call~~ — fixed. Any call the
-  capture never resolved is recorded as `NO_RESULT_ERROR`. Tested on key *presence*, so a tool
-  that returned nothing (`output == ""`) is still a success, and calls the source gave no id
-  are caught too.
+- An unmatched `tool_call` scored as a clean call. Any call the capture never resolved is now
+  `NO_RESULT_ERROR`. Tested on key *presence*, so a tool that returned nothing
+  (`output == ""`) is still a success, and calls the source gave no id are caught too.
+- `_text()` dropped every non-text content block silently and no `reasoning` step was ever
+  emitted. Provider-marked `thinking`/`reasoning` blocks now become `reasoning` steps;
+  anything else is declared as `non_text_content_block`.
+- `usage`, `usage_metadata`, `additional_kwargs` and `response_metadata` were dropped
+  undeclared. They are still not carried — the schema has nowhere to put them — but are now
+  declared as `message_metadata`. Empty containers don't count, since serialized LangChain
+  messages carry them empty and reporting those would be noise.
+- Provider `tool_call_id`s were used as `id`, mixing id schemes within one trace. They now go
+  to `metadata.source_id`.
+- A message type outside `human`/`system`/`ai`/`tool` was skipped silently. It is declared as
+  `unknown_message_type` rather than guessed at — `MessageStep.role` is a closed set, and
+  inventing a role would be the inference the contract forbids.
