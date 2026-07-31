@@ -100,6 +100,41 @@ class ScorerInfo(_Base):
         return self.eligible > 0 and self.judged == 0
 
 
+class Drop(_Base):
+    """A class of source information an adapter did not carry into the trace.
+
+    Declared with a count, because "3 non-text content blocks" and "1" are different
+    signals. An adapter may lose information but never silently: a scorer that never sees a
+    field cannot report that it was missing (ADR-0013).
+    """
+
+    cls: str
+    count: int
+
+
+class AdapterInfo(_Base):
+    """The adapter that produced this trace, as the report records it.
+
+    ``ScorerInfo``'s twin — one summary of per-adapter facts about a run, where ScoreRecord
+    and ErrorRecord are per-occurrence rows. It lives here rather than in the trace so the
+    schema, engine and scorers still never know an adapter ran; only the Report does
+    (ADR-0014, narrowing ADR-0006).
+
+    ``version`` is what lets a Comparison tell an adapter upgrade from an agent regression
+    without loading adapter code. Contents must be deterministic — no timestamps, no set
+    iteration order — or a run over ``pure`` scorers stops being byte-identical.
+    """
+
+    name: str
+    version: str
+    drops: list[Drop] = Field(default_factory=list)
+
+    @property
+    def lossy(self) -> bool:
+        """Whether the adapter declared dropping anything on this run."""
+        return bool(self.drops)
+
+
 class Report(_Base):
     """The stateless output of one run."""
 
@@ -108,6 +143,9 @@ class Report(_Base):
     scores: list[ScoreRecord]
     aggregates: Aggregates
     errors: list[ErrorRecord]
+    #: Absent under ``--from canonical`` — so "was this trace adapted at all" is answerable
+    #: from the file alone.
+    adapter: AdapterInfo | None = None
 
 
 def _aggregate(records: list[ScoreRecord], effects: dict[str, Effect]) -> Aggregate:
@@ -188,6 +226,10 @@ def format_summary(report: Report) -> str:
     ]
     for traj_id, aggs in report.aggregates.trajectories.items():
         lines += ["", *_format_scope(f"Trajectory {traj_id}", aggs)]
+    if report.adapter is not None and report.adapter.lossy:
+        # Beside "Not evaluated" on purpose: both answer "what did this run not see?"
+        lines += ["", f"Dropped by adapter {report.adapter.name}:"]
+        lines += [f"  {d.cls}: {d.count}" for d in report.adapter.drops]
     silent = [s for s in report.scorers if s.silent]
     if silent:
         lines += ["", "Not evaluated:"]
@@ -212,8 +254,14 @@ def _trajectory_of(session: Session) -> dict[str, str]:
     return owner
 
 
-def build_report(session: Session, records, scorers) -> Report:
-    """Assemble a :class:`Report` from a session, its run records, and the scorers run."""
+def build_report(
+    session: Session, records, scorers, adapter: AdapterInfo | None = None
+) -> Report:
+    """Assemble a :class:`Report` from a session, its run records, and the scorers run.
+
+    ``adapter`` is the :class:`AdapterInfo` from the ``--from`` conversion, or ``None`` for a
+    canonical trace that no adapter touched.
+    """
     scores = [r for r in records if isinstance(r, ScoreRecord)]
     errors = [r for r in records if isinstance(r, ErrorRecord)]
 
@@ -251,4 +299,5 @@ def build_report(session: Session, records, scorers) -> Report:
         scores=scores,
         aggregates=aggregates,
         errors=errors,
+        adapter=adapter,
     )

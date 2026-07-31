@@ -1,0 +1,9 @@
+{
+  "_scenario": "A call the capture never resolved. Must not score as a clean call.",
+  "messages": [
+    {"type": "human", "content": "weather?"},
+    {"type": "ai", "content": "", "tool_calls": [
+      {"name": "get_weather", "args": {"city": "Paris"}, "id": "call_1"}
+    ]}
+  ]
+}

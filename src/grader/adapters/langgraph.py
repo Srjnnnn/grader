@@ -31,6 +31,19 @@ from __future__ import annotations
 
 from typing import Any
 
+from grader.report import AdapterInfo, Drop
+
+#: This adapter's ``--from`` name and contract version. Defined here so the registry reads
+#: them rather than restating them; the conformance suite asserts the two agree. Bump
+#: ``VERSION`` when contract-visible behaviour changes (ADR-0014).
+NAME = "langgraph"
+VERSION = "1"
+
+#: LangChain message types this adapter maps, and the canonical role each becomes. A type
+#: outside this map is declared as a drop rather than guessed at — ``MessageStep.role`` is a
+#: closed set, and inventing one would be exactly the inference ADR-0013 forbids.
+_ROLES = {"human": "user", "system": "system", "ai": "assistant"}
+
 #: Recorded as a call's ``error`` when the capture holds no result for it at all.
 #:
 #: ``ToolCallStep.failed`` is ``error is not None``, so a call left with neither ``output``
@@ -49,21 +62,64 @@ def _field(msg: Any, key: str, default: Any = None) -> Any:
     return getattr(msg, key, default)
 
 
-def _text(content: Any) -> str:
-    """Flatten message content (a string, or a list of content blocks) to plain text."""
+#: Content-block types the source marks as the model's own reasoning. Mapped to
+#: ``reasoning`` steps because ADR-0013 binds step kind to the *source's* classification —
+#: never inferred from the text itself.
+_REASONING_BLOCKS = {"thinking", "reasoning"}
+
+#: Message fields LangChain carries that the canonical trace has nowhere to put. Declared as
+#: a :class:`Drop` rather than discarded quietly (ADR-0013 tier 2). ``usage`` is token
+#: counts — exactly what a future cost scorer would want — so this is a real loss, recorded
+#: as one.
+_UNCARRIED_FIELDS = ("usage", "usage_metadata", "additional_kwargs", "response_metadata")
+
+#: Drop classes this adapter can declare.
+DROP_CONTENT_BLOCK = "non_text_content_block"
+DROP_MESSAGE_METADATA = "message_metadata"
+DROP_UNKNOWN_MESSAGE = "unknown_message_type"
+
+
+def _segments(content: Any) -> tuple[list[tuple[str, str]], int]:
+    """Split message content into ordered ``(kind, text)`` segments, plus a dropped count.
+
+    ``kind`` is ``"message"`` or ``"reasoning"``. Adjacent segments of the same kind are
+    merged, so ordinary multi-block text still yields one step. Any block that is neither
+    text nor provider-marked reasoning — an image, a provider-specific block — is counted as
+    dropped rather than silently skipped.
+    """
     if content is None:
-        return ""
+        return [], 0
     if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for block in content:
-            if isinstance(block, str):
-                parts.append(block)
-            elif isinstance(block, dict) and block.get("type") == "text":
-                parts.append(block.get("text", ""))
-        return "".join(parts)
-    return str(content)
+        return ([("message", content)] if content else []), 0
+    if not isinstance(content, list):
+        return [("message", str(content))], 0
+
+    segments: list[tuple[str, str]] = []
+    dropped = 0
+    for block in content:
+        if isinstance(block, str):
+            kind, text = "message", block
+        elif isinstance(block, dict) and block.get("type") == "text":
+            kind, text = "message", block.get("text", "")
+        elif isinstance(block, dict) and block.get("type") in _REASONING_BLOCKS:
+            kind = "reasoning"
+            text = block.get(block["type"]) or block.get("text") or ""
+        else:
+            dropped += 1
+            continue
+        if segments and segments[-1][0] == kind:
+            segments[-1] = (kind, segments[-1][1] + text)
+        else:
+            segments.append((kind, text))
+    return [(k, t) for k, t in segments if t], dropped
+
+
+def _text(content: Any) -> str:
+    """Flatten message content to plain text, ignoring block structure.
+
+    Used where a step carries one text field and kind is already decided (a tool result).
+    """
+    return "".join(text for _, text in _segments(content)[0])
 
 
 def to_session(
@@ -73,8 +129,8 @@ def to_session(
     session_id: str | None = None,
     input: str | None = None,
     goal: str | None = None,
-) -> dict:
-    """Map a LangGraph ``messages`` list into a canonical trace dict.
+) -> tuple[dict, AdapterInfo]:
+    """Map a LangGraph ``messages`` list into a canonical trace dict plus its provenance.
 
     The whole message list becomes one Session with a single Trajectory (one task). Pass
     ``tools`` (already in grader's ``ToolSpec`` form, e.g. via :func:`tools_from_openai`) to
@@ -82,20 +138,43 @@ def to_session(
     """
     steps: list[dict] = []
     pending: dict[str, dict] = {}  # tool_call_id -> the tool_call step awaiting its result
+    dropped = {DROP_CONTENT_BLOCK: 0, DROP_MESSAGE_METADATA: 0, DROP_UNKNOWN_MESSAGE: 0}
 
     for msg in messages:
         mtype = _field(msg, "type")
-        content = _text(_field(msg, "content"))
 
-        if mtype == "human":
-            steps.append({"kind": "message", "role": "user", "content": content})
-        elif mtype == "system":
-            steps.append({"kind": "message", "role": "system", "content": content})
-        elif mtype == "ai":
-            if content:
+        if mtype == "tool":
+            call_id = _field(msg, "tool_call_id")
+            call_step = pending.get(call_id)
+            content = _text(_field(msg, "content"))
+            if call_step is None:
+                # A result with no matching call — keep it as a message, lose nothing.
+                steps.append({"kind": "message", "role": "tool", "content": content})
+            elif _field(msg, "status", "success") == "error":
+                call_step["error"] = content
+            else:
+                call_step["output"] = content
+            continue
+
+        if mtype not in _ROLES:
+            # Nothing to map it onto, and no honest role to invent — declared, not skipped.
+            dropped[DROP_UNKNOWN_MESSAGE] += 1
+            continue
+
+        if any(_field(msg, field) for field in _UNCARRIED_FIELDS):
+            dropped[DROP_MESSAGE_METADATA] += 1
+
+        segments, block_drops = _segments(_field(msg, "content"))
+        dropped[DROP_CONTENT_BLOCK] += block_drops
+        for kind, text in segments:
+            if kind == "reasoning":
+                steps.append({"kind": "reasoning", "content": text})
+            else:
                 steps.append(
-                    {"kind": "message", "role": "assistant", "content": content}
+                    {"kind": "message", "role": _ROLES[mtype], "content": text}
                 )
+
+        if mtype == "ai":
             for call in _field(msg, "tool_calls", []) or []:
                 step: dict = {
                     "kind": "tool_call",
@@ -104,19 +183,11 @@ def to_session(
                 }
                 call_id = _field(call, "id")
                 if call_id:
-                    step["id"] = call_id  # keep provider id so the report links back
+                    # The provider id is preserved, but is not the unit id: grader assigns
+                    # those positionally, which is what makes them unique (ADR-0013).
+                    step["metadata"] = {"source_id": call_id}
                     pending[call_id] = step
                 steps.append(step)
-        elif mtype == "tool":
-            call_id = _field(msg, "tool_call_id")
-            call_step = pending.get(call_id)
-            if call_step is None:
-                # A result with no matching call — keep it as a message, lose nothing.
-                steps.append({"kind": "message", "role": "tool", "content": content})
-            elif _field(msg, "status", "success") == "error":
-                call_step["error"] = content
-            else:
-                call_step["output"] = content
 
     # Any call still carrying neither key received no result anywhere in the capture.
     # Tested on key *presence*, not on a null value: a tool that returned nothing sets
@@ -135,7 +206,19 @@ def to_session(
         session["trajectories"][0]["goal"] = goal
     if tools:
         session["tools"] = tools
-    return session
+
+    # Sorted by class so the declaration is deterministic — a run over ``pure`` scorers has
+    # to stay byte-identical, and AdapterInfo travels in the Report (ADR-0014).
+    info = AdapterInfo(
+        name=NAME,
+        version=VERSION,
+        drops=[
+            Drop(cls=cls, count=count)
+            for cls, count in sorted(dropped.items())
+            if count
+        ],
+    )
+    return session, info
 
 
 _JSON_TYPE = {
@@ -172,8 +255,8 @@ def tools_from_openai(functions: list[dict]) -> list[dict]:
     return specs
 
 
-def to_trace(capture: dict) -> dict:
-    """Convert a captured LangGraph run into a canonical trace dict.
+def to_trace(capture: dict) -> tuple[dict, AdapterInfo]:
+    """Convert a captured LangGraph run into a canonical trace dict and its provenance.
 
     ``capture`` is ``{"messages": [...], "tools": [...]?}`` plus optional ``session_id`` /
     ``input`` / ``goal`` metadata. This is the entry point the ``grader run --from langgraph``

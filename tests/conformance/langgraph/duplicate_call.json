@@ -1,0 +1,13 @@
+{
+  "_scenario": "The same (tool, args) called twice, both succeeding. Both calls survive, in order.",
+  "messages": [
+    {"type": "ai", "content": "", "tool_calls": [
+      {"name": "get_weather", "args": {"city": "Paris"}, "id": "call_1"}
+    ]},
+    {"type": "tool", "tool_call_id": "call_1", "content": "Paris: 17C"},
+    {"type": "ai", "content": "", "tool_calls": [
+      {"name": "get_weather", "args": {"city": "Paris"}, "id": "call_2"}
+    ]},
+    {"type": "tool", "tool_call_id": "call_2", "content": "Paris: 17C"}
+  ]
+}
