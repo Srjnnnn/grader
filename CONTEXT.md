@@ -144,8 +144,25 @@ Redundant call — the earlier attempt produced no answer.
 **Adapter**:
 A front-end that converts one product's run format (e.g. a LangGraph `messages` list) into
 a canonical trace, surfaced via `grader run --from <format>`. Adapters are bounded — the
-scoring engine, schema, and scorers never know an adapter ran.
+schema, scoring engine, and scorers never know an adapter ran; only the [[Report]] does, via
+[[AdapterInfo]]. Every adapter obeys one contract, so a Score means the same thing whichever
+adapter produced the trace.
 _Avoid_: importer, connector, parser
+
+**AdapterInfo**:
+The facts about the adapter that produced a trace — its name, its version, and the [[Drop]]s
+it declared — carried in the [[Report]]. The adapter-level twin of `ScorerInfo`: one summary
+per run, not a row per occurrence. It is what lets a [[Comparison]] tell "the agent got worse"
+from "the adapter changed", with no adapter code loaded.
+_Avoid_: provenance, adapter note, metadata
+
+**Drop**:
+A class of source information an adapter did not carry into the trace, declared with a count
+(e.g. "3 non-text content blocks"). Declaring is the whole point: an adapter may lose
+information, but never silently, because a scorer that never sees a field cannot say it was
+missing. Always reported; enforced only under `--require-lossless`, on the same reasoning as
+[[Coverage]] — grader cannot tell a harmless drop from one that destroyed the evidence.
+_Avoid_: loss, omission, discard
 
 **Run**:
 One pass of a chosen set of scorers over one parsed trace, producing a stateless report.

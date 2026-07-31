@@ -3,6 +3,9 @@
 ## Status
 
 accepted — reverses the earlier "adapters are out of scope" stance for framework adapters.
+Amended by ADR-0014, which widens the `to_trace` seam and narrows the invariant below:
+the schema, engine and scorers still never know an adapter ran, but the **Report** does.
+Constrained by ADR-0013, which binds what every adapter must decide the same way.
 
 ## Context and decision
 
