@@ -1,0 +1,29 @@
+{
+  "id": "sess-undeclared",
+  "input": "Where is order A-1001?",
+  "metadata": {
+    "note": "The same agent, captured without its tool declarations. Nothing here fails — but three scorers judged nothing, which is what --require-coverage is for. Compare with support_agent_session.json, which declares its tools."
+  },
+  "trajectories": [
+    {
+      "id": "traj-lookup",
+      "goal": "Tell the customer where order A-1001 is",
+      "steps": [
+        {
+          "kind": "tool_call",
+          "tool": "get_order",
+          "args": { "order_id": "A-1001", "nonsense": 7 },
+          "output": { "status": "delivered" },
+          "metadata": {
+            "case": "'nonsense' is not a real param and nothing here declares get_order — with no tools block, arg_validity and known_tool have no spec to judge against and stay silent"
+          }
+        },
+        {
+          "kind": "message",
+          "role": "assistant",
+          "content": "Order A-1001 was delivered on 29 July."
+        }
+      ]
+    }
+  ]
+}
