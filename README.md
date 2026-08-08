@@ -41,20 +41,34 @@ Every command below can also be run without installing the console script, via
 Score a trace with every built-in scorer and print a summary:
 
 ```bash
-grader run trace.json
+grader run examples/support_agent_session.json
 ```
 
 ```
-Session sess-restaurant — 4 scorer(s), 4 score(s), 0 error(s)
+Session sess-support — 12 scorer(s), 77 score(s), 0 error(s)
 
 Session aggregates:
-  no_tool_errors: 1/2 passed (50%)
-  no_duplicate_calls: 2/2 passed (100%)
+  all_trajectories_ended_cleanly: 0/1 passed (0%)
+  all_tools_known: 0/1 passed (0%)
+  tool_success_rate: mean 0.43 (min 0.43, max 0.43, n=1)
+  ended_cleanly: 2/4 passed (50%)
+  terminal_step_kind: message=4, tool_call=1
+  no_redundant_calls: 3/4 passed (75%)
+  bounded_retries: 3/4 passed (75%)
+  no_tool_errors: 6/14 passed (43%)
+  no_duplicate_calls: 13/14 passed (93%)
+  arg_validity: 10/13 passed (77%)
+  known_tool: 13/14 passed (93%)
+  no_looping: 1/2 passed (50%)
 
-Trajectory traj-book:
-  no_tool_errors: 1/2 passed (50%)
-  no_duplicate_calls: 2/2 passed (100%)
+Trajectory traj-lookup:
+  ended_cleanly: 1/1 passed (100%)
+  …
 ```
+
+That trace ships with the repo: one support session whose five trajectories isolate one
+failure mode each, so every built-in scorer fires. [`examples/`](examples/) reads it
+scorer by scorer.
 
 Emit the machine-readable report instead, or write it to a file, or run a subset of
 scorers:
@@ -72,8 +86,9 @@ grader run capture.json --from langgraph  # a captured LangGraph run → scored
 ```
 
 `--from canonical` (the default) expects a trace already in the schema; other values run an
-import adapter (`grader.adapters`) first. See [`examples/`](examples/) for capturing a
-LangGraph run end to end.
+import adapter (`grader.adapters`) first. See [`examples/`](examples/) for a worked trace that
+exercises every built-in scorer (one failure mode per trajectory), custom scorers run
+alongside the built-ins, and capturing a LangGraph run end to end.
 
 Every adapter obeys one **contract** ([`docs/adapters.md`](docs/adapters.md)), so a score
 means the same thing whichever adapter produced the trace — an adapter never invents tool

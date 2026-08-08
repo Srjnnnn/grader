@@ -1,0 +1,228 @@
+{
+  "id": "sess-support",
+  "input": "Where is order A-1001, refund it, and send me the invoice",
+  "metadata": {
+    "note": "A hand-authored canonical trace built as a worked example: one support-agent session whose five trajectories between them exercise every built-in scorer, in both directions. See examples/README.md for the case-by-case map."
+  },
+  "tools": [
+    {
+      "name": "get_order",
+      "params": [
+        { "name": "order_id", "type": "string", "required": true },
+        { "name": "include_items", "type": "boolean", "required": false }
+      ]
+    },
+    {
+      "name": "issue_refund",
+      "params": [
+        { "name": "order_id", "type": "string", "required": true },
+        { "name": "amount", "type": "number", "required": true }
+      ]
+    },
+    {
+      "name": "notify_customer",
+      "params": [
+        { "name": "order_id", "type": "string", "required": true },
+        { "name": "channel", "type": "string", "required": true }
+      ]
+    },
+    {
+      "name": "fetch_invoice",
+      "params": [{ "name": "order_id", "type": "string", "required": true }]
+    },
+    {
+      "name": "search_kb",
+      "params": [{ "name": "query", "type": "string", "required": true }]
+    }
+  ],
+  "trajectories": [
+    {
+      "id": "traj-lookup",
+      "goal": "Tell the customer where order A-1001 is",
+      "metadata": {
+        "case": "The healthy path: everything passes. This is the baseline the other four are read against."
+      },
+      "steps": [
+        {
+          "kind": "reasoning",
+          "content": "The customer asked about A-1001. Look the order up before answering."
+        },
+        {
+          "id": "step-lookup-get",
+          "kind": "tool_call",
+          "tool": "get_order",
+          "args": { "order_id": "A-1001", "include_items": true },
+          "output": { "status": "delivered", "delivered_at": "2026-07-29" }
+        },
+        {
+          "kind": "message",
+          "role": "assistant",
+          "content": "Order A-1001 was delivered on 29 July."
+        }
+      ]
+    },
+    {
+      "id": "traj-refund",
+      "goal": "Refund order A-1001 and tell the customer",
+      "metadata": {
+        "case": "The schema path: a redundant call, all three arg_validity violations, and an undeclared tool — yet it ends on a success, so ended_cleanly still passes here."
+      },
+      "steps": [
+        {
+          "id": "step-refund-get",
+          "kind": "tool_call",
+          "tool": "get_order",
+          "args": { "order_id": "A-1001" },
+          "output": { "status": "delivered", "total": 42.0 }
+        },
+        {
+          "id": "step-refund-get-again",
+          "kind": "tool_call",
+          "tool": "get_order",
+          "args": { "order_id": "A-1001" },
+          "output": { "status": "delivered", "total": 42.0 },
+          "metadata": { "case": "duplicate — the identical call already succeeded above" }
+        },
+        {
+          "id": "step-refund-missing-arg",
+          "kind": "tool_call",
+          "tool": "issue_refund",
+          "args": { "order_id": "A-1001" },
+          "error": "amount is required",
+          "metadata": { "case": "arg_validity: missing required param 'amount'" }
+        },
+        {
+          "id": "step-refund-bad-type",
+          "kind": "tool_call",
+          "tool": "issue_refund",
+          "args": { "order_id": "A-1001", "amount": "42.00" },
+          "output": { "refund_id": "R-77" },
+          "metadata": {
+            "case": "arg_validity: 'amount' declared number, sent as string — the tool coerced it and succeeded, so only the schema check catches this"
+          }
+        },
+        {
+          "id": "step-refund-extra-arg",
+          "kind": "tool_call",
+          "tool": "notify_customer",
+          "args": {
+            "order_id": "A-1001",
+            "channel": "email",
+            "cc": "ops@example.com"
+          },
+          "output": { "sent": true },
+          "metadata": { "case": "arg_validity: undeclared param 'cc'" }
+        },
+        {
+          "id": "step-refund-invented-tool",
+          "kind": "tool_call",
+          "tool": "escalate_to_human",
+          "args": { "reason": "refund over policy limit" },
+          "output": { "ticket": "T-9" },
+          "metadata": {
+            "case": "known_tool: never declared. arg_validity abstains — there is no spec to check against"
+          }
+        },
+        {
+          "kind": "message",
+          "role": "assistant",
+          "content": "I've refunded £42.00 and emailed you the confirmation."
+        }
+      ]
+    },
+    {
+      "id": "traj-invoice",
+      "goal": "Send the customer the invoice PDF",
+      "metadata": {
+        "case": "The retry-storm path: the same call three times, never succeeding. It also ends on an error and trails off in a tool_call rather than an answer."
+      },
+      "steps": [
+        {
+          "id": "step-invoice-1",
+          "kind": "tool_call",
+          "tool": "fetch_invoice",
+          "args": { "order_id": "A-1001" },
+          "error": "upstream 503"
+        },
+        {
+          "id": "step-invoice-2",
+          "kind": "tool_call",
+          "tool": "fetch_invoice",
+          "args": { "order_id": "A-1001" },
+          "error": "upstream 503"
+        },
+        {
+          "id": "step-invoice-3",
+          "kind": "tool_call",
+          "tool": "fetch_invoice",
+          "args": { "order_id": "A-1001" },
+          "error": "upstream 503",
+          "metadata": {
+            "case": "bounded_retries: 3 attempts, none successful. no_duplicate_calls still passes — a repeat after an error is a retry, not redundancy"
+          }
+        }
+      ]
+    },
+    {
+      "id": "traj-warranty",
+      "goal": "Answer the customer's warranty question",
+      "metadata": {
+        "case": "The loop path: the block search_kb -> get_order run twice in a row. Every call errors, so no repeat is redundant and no signature reaches 3 attempts — only no_looping fires."
+      },
+      "steps": [
+        {
+          "id": "step-warranty-kb-1",
+          "kind": "tool_call",
+          "tool": "search_kb",
+          "args": { "query": "warranty period" },
+          "error": "knowledge base unavailable"
+        },
+        {
+          "id": "step-warranty-order-1",
+          "kind": "tool_call",
+          "tool": "get_order",
+          "args": { "order_id": "A-1001" },
+          "error": "timeout"
+        },
+        {
+          "id": "step-warranty-kb-2",
+          "kind": "tool_call",
+          "tool": "search_kb",
+          "args": { "query": "warranty period" },
+          "error": "knowledge base unavailable"
+        },
+        {
+          "id": "step-warranty-order-2",
+          "kind": "tool_call",
+          "tool": "get_order",
+          "args": { "order_id": "A-1001" },
+          "error": "timeout"
+        },
+        {
+          "kind": "message",
+          "role": "assistant",
+          "content": "Sorry — I can't reach our policy documents right now."
+        }
+      ]
+    },
+    {
+      "id": "traj-chitchat",
+      "goal": "Answer a question that needs no tools",
+      "metadata": {
+        "case": "The abstention path: no tool call, so every tool- and path-level check stays silent rather than passing vacuously. Only terminal_step_kind speaks."
+      },
+      "steps": [
+        { "kind": "message", "role": "user", "content": "Do you ship to Norway?" },
+        {
+          "kind": "reasoning",
+          "content": "Shipping coverage is in the system prompt; no tool needed."
+        },
+        {
+          "kind": "message",
+          "role": "assistant",
+          "content": "Yes — we ship to Norway, usually in 3–5 days."
+        }
+      ]
+    }
+  ]
+}
